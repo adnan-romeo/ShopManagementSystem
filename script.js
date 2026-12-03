@@ -133,10 +133,14 @@ function viewInv(){
   <div class="card wrap"><h2>${L.length} document${L.length===1?'':'s'}${!dateFiltered&&L.length>40?' (latest 40)':''}</h2>${L.length?`<table><tr><th>Number</th><th>Date</th><th>Name</th><th>Phone</th><th class="n">Total</th>${dk==='sale'?'<th>Cloud</th>':''}<th></th></tr>${shown.map(d=>`<tr><td>${d.no}</td><td>${new Date(d.ts).toLocaleDateString()}</td><td>${esc(d.name)}</td><td>${esc(d.phone)}</td><td class="n">${TK(d.total)}${d.due>0?'<div class="st">'+TK(d.due)+' due</div>':''}</td>${dk==='sale'?`<td>${d.cloud?'<span class="tag ok">Saved</span>':'<span class="tag wr">Waiting</span>'}</td>`:''}<td><button class="btn g" data-doc="${dk}:${d.x.id}">View</button> <button class="btn g" data-dd="${dk}:${d.x.id}">Download</button></td></tr>`).join('')}</table>`:'<p class="st">Nothing matches. Try a different name or number.</p>'}</div>`}
 const cloud=(c,o)=>{if(DB)try{DB.doc(c+'/'+o.id).set(JSON.parse(JSON.stringify(o))).catch(()=>{})}catch(e){}};
 function sumUp(){const sub=cart.reduce((x,c)=>x+Math.round(c.qty*c.price),0),t=sub-Math.min(P($('#disc').value),sub),r=$('#rcv').value,pd=Math.min(P(r),t);$('#total').textContent=TK(t);$('#due').textContent=t>pd?'Customer owes '+TK(t-pd)+' (goes to Accounts)':''}
+function paymentMatchesParty(payment,party,kind){return kind==='rec'?(payment.phone?payment.phone===party.p:payment.party===party.n):payment.party===party.n}
 function parties(kind){const m={};
   if(kind==='pay')S.buys.forEach(b=>{const r=m[b.supplier]=m[b.supplier]||{k:b.supplier,n:b.supplier,p:'',tot:0,paid:0,last:0};r.tot+=b.total;r.paid+=b.paid;r.last=Math.max(r.last,b.ts)});
   else S.sales.forEach(x=>{if(!x.cust)return;const k=x.cust.p||x.cust.n,r=m[k]=m[k]||{k,n:x.cust.n||k,p:x.cust.p||'',tot:0,paid:0,last:0};r.tot+=x.total;r.paid+=x.paid;r.last=Math.max(r.last,x.ts)});
-  S.pays.filter(y=>y.kind===kind).forEach(y=>{const r=m[y.party];if(r){r.paid+=y.amt;r.last=Math.max(r.last,y.ts)}});
+  S.pays.filter(y=>y.kind===kind).forEach(y=>{
+    const r=kind==='rec'?(y.phone?m[y.phone]:Object.values(m).find(p=>p.n===y.party)):m[y.party];
+    if(r){r.paid+=y.amt;r.last=Math.max(r.last,y.ts)}
+  });
   return Object.values(m).map(r=>({...r,due:r.tot-r.paid}))}
 function viewAcct(){
   const rec=parties('rec'),pay=parties('pay'),sum=a=>a.reduce((x,r)=>x+Math.max(r.due,0),0),hit=r=>nameHit({name:r.n,phone:r.p||''},qa);let body;
@@ -155,7 +159,7 @@ function showParty(kind,key){
   const r=parties(kind).find(x=>x.k===key);if(!r)return;const L=[];
   if(kind==='pay')S.buys.filter(b=>b.supplier===key).forEach(b=>L.push({ts:b.ts,d:'Delivery: '+b.qty+' '+b.unit+' '+b.name,bill:b.total,paid:b.paid}));
   else S.sales.filter(x=>x.cust&&(x.cust.p||x.cust.n)===key).forEach(x=>L.push({ts:x.ts,d:'Invoice '+x.no,bill:x.total,paid:x.paid}));
-  S.pays.filter(y=>y.kind===kind&&y.party===key).forEach(y=>L.push({ts:y.ts,d:(kind==='rec'?'Collected':'Paid')+' · '+y.method+(y.note?' · '+y.note:''),bill:0,paid:y.amt}));
+  S.pays.filter(y=>y.kind===kind&&paymentMatchesParty(y,r,kind)).forEach(y=>L.push({ts:y.ts,d:(kind==='rec'?'Collected':'Paid')+' · '+y.method+(y.note?' · '+y.note:''),bill:0,paid:y.amt}));
   L.sort((a,b)=>a.ts-b.ts);let bal=0;L.forEach(l=>{bal+=l.bill-l.paid;l.bal=bal});
   $('#modal').innerHTML=`<div class="ov"><div class="md"><div class="mt"><b style="font-size:18px">${esc(r.n)}</b><button class="btn g" data-act="close">Close</button></div>
   <p class="st">${esc(r.p)} Balance due: <b class="${r.due>0?'neg':'pos'}">${TK(r.due)}</b></p>
