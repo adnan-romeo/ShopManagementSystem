@@ -11,7 +11,7 @@ const app = express();
 let sessionMiddleware;
 
 app.set('trust proxy', 1);
-app.use(express.json({ limit: '5mb' }));
+app.use(express.json({ limit: '50mb' }));
 app.use((req, res, next) => {
   if (!sessionMiddleware) return res.status(503).json({ error: 'Session service is starting' });
   sessionMiddleware(req, res, next);
@@ -63,6 +63,28 @@ function fuzzy(text, query) {
   if (!query) return true;
   return String(text || '').toLowerCase().includes(query.toLowerCase());
 }
+const BACKUP_COLUMNS = {
+  products: ['id', 'name', 'bangla_name', 'unit', 'sell_price', 'cost_price', 'reorder_level', 'removed', 'created_at'],
+  stock_movements: ['id', 'product_id', 'qty', 'type', 'reference', 'created_at'],
+  suppliers: ['id', 'name', 'phone', 'address', 'removed', 'created_at'],
+  purchases: ['id', 'no', 'supplier_id', 'supplier_name', 'product_id', 'qty', 'unit', 'unit_cost', 'total', 'paid', 'created_at'],
+  customers: ['id', 'name', 'phone', 'address', 'removed', 'created_at'],
+  sales: ['id', 'no', 'customer_id', 'customer_name', 'customer_phone', 'customer_address', 'discount', 'total', 'paid', 'payment_method', 'agent_id', 'agent_name', 'request_no', 'created_at'],
+  sale_items: ['id', 'sale_id', 'product_id', 'name', 'unit', 'qty', 'price', 'cost'],
+  payments: ['id', 'no', 'kind', 'party_id', 'party_name', 'party_phone', 'amount', 'method', 'note', 'created_at'],
+  expenses: ['id', 'category', 'amount', 'note', 'created_at'],
+  orders: ['id', 'no', 'status', 'customer_name', 'customer_phone', 'customer_address', 'agent_id', 'agent_name', 'sale_id', 'sale_no', 'created_at'],
+  order_items: ['id', 'order_id', 'product_id', 'name', 'unit', 'qty', 'price'],
+  doc_counters: ['key', 'prefix', 'last_number']
+};
+const BACKUP_DELETE_ORDER = [
+  'order_items', 'orders', 'sale_items', 'sales', 'payments', 'purchases',
+  'stock_movements', 'expenses', 'customers', 'suppliers', 'products', 'doc_counters'
+];
+const BACKUP_INSERT_ORDER = [
+  'products', 'suppliers', 'customers', 'sales', 'purchases', 'stock_movements',
+  'sale_items', 'payments', 'expenses', 'orders', 'order_items', 'doc_counters'
+];
 
 const adminUsername = process.env.SHOP_LEDGER_ADMIN_USER || 'admin';
 const adminPassword = process.env.SHOP_LEDGER_ADMIN_PASSWORD || 'admin123';
@@ -186,6 +208,52 @@ app.post('/api/orders', async (req, res) => {
 });
 
 app.use('/api', requireAuth);
+app.get('/api/backup', async (req, res, next) => {
+  try {
+    const data = {};
+    for (const table of Object.keys(BACKUP_COLUMNS)) {
+      data[table] = await db.prepare(`SELECT * FROM ${table}`).all();
+    }
+    res.json({ format: 'shop-ledger-backup', version: 1, createdAt: Date.now(), data });
+  } catch (error) {
+    next(error);
+  }
+});
+app.post('/api/backup/restore', async (req, res) => {
+  try {
+    const backup = req.body;
+    if (!backup || backup.format !== 'shop-ledger-backup' || backup.version !== 1 || !backup.data) {
+      return res.status(400).json({ error: 'This is not a supported Shop Ledger backup' });
+    }
+    for (const [table, columns] of Object.entries(BACKUP_COLUMNS)) {
+      if (!Array.isArray(backup.data[table])) {
+        return res.status(400).json({ error: `Backup is missing ${table} data` });
+      }
+      for (const row of backup.data[table]) {
+        if (!row || typeof row !== 'object' || columns.some(column => !Object.prototype.hasOwnProperty.call(row, column))) {
+          return res.status(400).json({ error: `Backup contains an invalid ${table} record` });
+        }
+      }
+    }
+    await db.transaction(async database => {
+      for (const table of BACKUP_DELETE_ORDER) {
+        await database.prepare(`DELETE FROM ${table}`).run();
+      }
+      for (const table of BACKUP_INSERT_ORDER) {
+        const columns = BACKUP_COLUMNS[table];
+        const placeholders = columns.map(() => '?').join(', ');
+        const insert = database.prepare(`INSERT INTO ${table} (${columns.join(', ')}) VALUES (${placeholders})`);
+        for (const row of backup.data[table]) {
+          await insert.run(...columns.map(column => row[column]));
+        }
+      }
+    });
+    res.json({ ok: true });
+  } catch (error) {
+    console.error('Backup restore failed:', error);
+    res.status(400).json({ error: 'Backup could not be restored. Check the file and try again.' });
+  }
+});
 app.get('/api/session', (req, res) => res.json(req.authUser));
 app.post('/api/password', async (req, res) => {
   try {

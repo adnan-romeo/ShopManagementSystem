@@ -8,7 +8,7 @@ const ymd=t=>{const d=new Date(t);return d.getFullYear()+'-'+pad(d.getMonth()+1)
 const FIELD=location.hash==='#field',KEY='shop-ledger-v6',UNITS=['kg','litre','piece','dozen','pack'],DEC=['kg','litre'];
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const step=u=>DEC.includes(u)?'0.01':'1';
-let S,cart=[],tab='sell',q='',qi='',acct='rec',ah='out',dk='sale',xmode='day',qa='',lang='en',otm='rev',cu={p:'',n:'',a:''},DB=null,DL=null,mode='day',now=ymd(Date.now()),rp={day:now,month:now.slice(0,7),year:now.slice(0,4)};
+let S,cart=[],tab='sell',q='',qi='',acct='rec',ah='out',dk='sale',xmode='day',qa='',lang='en',otm='rev',cu={p:'',n:'',a:''},DB=null,DL=null,mode='day',now=ymd(Date.now()),rp={day:now,month:now.slice(0,7),year:now.slice(0,4)},backupFile=null;
 
 function mv(pid,qty,type,ref,ts){S.moves.push({id:uid(),pid,qty,type,ref,ts:ts||Date.now()})}
 function emptyState(){return {products:[],moves:[],sales:[],exps:[],buys:[],pays:[],orders:[],seq:0,seqB:0,seqP:0}}
@@ -96,7 +96,7 @@ function viewRep(){
   <div><small>Net profit</small><b class="${net>=0?'pos':'neg'}">${TK(net)}</b><span>gross profit − expenses</span></div></div>
   <div class="card wrap"><h2>${mode==='day'?'Sales on this day':mode==='month'?'Sales by day':'Sales by month'}</h2>${sales.length?`<table>${table}</table>`:'<p class="st">No sales in this period. Pick another date or make a sale.</p>'}</div>
   ${otCard}<div class="grid"><div class="card"><h2>Best sellers by sales</h2>${tl.length?tl.map(([n,t])=>`<div class="bar-row"><span>${esc(n)}</span><div class="bar" style="flex:1"><i style="width:${t.r/tm*100}%"></i></div><span class="n" style="flex:0 0 100px">${t.q} ${t.u}</span></div>`).join(''):'<p class="st">Nothing sold in this period.</p>'}</div>
-  <div class="card"><h2>Payment methods</h2>${Object.keys(pay).length?Object.entries(pay).map(([k,v])=>`<div class="bar-row"><span>${k}</span><div class="bar p" style="flex:1"><i style="width:${v/rev*100}%"></i></div><span class="n" style="flex:0 0 100px">${TK(v)}</span></div>`).join(''):'<p class="st">No payments yet.</p>'}<p><button class="btn g" data-act="chpw">Change password</button> <button class="btn g" data-act="reset">Clear all app data</button></p></div></div>`}
+  <div class="card"><h2>Payment methods</h2>${Object.keys(pay).length?Object.entries(pay).map(([k,v])=>`<div class="bar-row"><span>${k}</span><div class="bar p" style="flex:1"><i style="width:${v/rev*100}%"></i></div><span class="n" style="flex:0 0 100px">${TK(v)}</span></div>`).join(''):'<p class="st">No payments yet.</p>'}<p><button class="btn g" data-act="chpw">Change password</button> <button class="btn g" data-act="backup-options">Backup and restore</button></p></div></div>`}
 
 const INVCSS='.inv{font:14px/1.5 system-ui,sans-serif;color:#18213a;max-width:640px;margin:0 auto;padding:8px}.inv .ih{display:flex;justify-content:space-between;gap:16px;border-bottom:2px solid #18213a;padding-bottom:12px;margin-bottom:12px}.inv table{width:100%;border-collapse:collapse;margin:12px 0}.inv th,.inv td{padding:8px 6px;border-bottom:1px solid #e6eaf3;text-align:left}.inv .n{text-align:right}.inv .it{margin-left:auto;width:260px}.inv .it div{display:flex;justify-content:space-between;padding:3px 0}.inv .it .g{font-size:18px;font-weight:800;border-top:2px solid #18213a;margin-top:4px;padding-top:6px}.inv .ft{text-align:center;color:#7280a0;margin-top:20px;font-size:12px}';
 const phones=()=>[...new Set(S.sales.map(x=>x.cust&&x.cust.p).filter(Boolean))].slice(0,200);
@@ -243,7 +243,12 @@ Cost of goods|পণ্যের খরচ
 Gross profit|মোট লাভ
 Net profit|নিট লাভ
 Download CSV|CSV ডাউনলোড
-Clear all app data|সব অ্যাপ ডেটা মুছুন
+Backup and restore|ব্যাকআপ ও পুনরুদ্ধার
+Change password|পাসওয়ার্ড পরিবর্তন
+Backup to local storage|লোকাল স্টোরেজে ব্যাকআপ
+Restore from local file|লোকাল ফাইল থেকে পুনরুদ্ধার
+Create encrypted backup|এনক্রিপ্ট করা ব্যাকআপ তৈরি করুন
+Restore data|ডেটা পুনরুদ্ধার করুন
 Best sellers by sales|সবচেয়ে বেশি বিক্রি
 Payment methods|পেমেন্ট পদ্ধতি
 To collect from customers|ক্রেতাদের কাছে পাওনা
@@ -415,6 +420,57 @@ async function doUnlock(){const e=$('#pwe');
 }
 async function lockNow(){showLock();AUTH_USER=null;try{await api('/api/logout',{method:'POST'})}catch(error){toast(error.message)}}
 function showChpw(){$('#modal').innerHTML=`<div class="ov"><div class="md" style="max-width:400px"><h2>Change password</h2><label>Current password</label><input id="cp0" type="password"><label style="margin-top:10px">New password</label><input id="cp1" type="password"><label style="margin-top:10px">Confirm password</label><input id="cp2" type="password"><p class="st" id="cpe" style="color:var(--bd);min-height:22px"></p><button class="btn" data-act="chpw2">Save</button> <button class="btn g" data-act="close">Cancel</button></div></div>`;applyLang($('#modal'))}
+const BACKUP_ITERATIONS=310000,BACKUP_AAD='shop-ledger-backup:1';
+function toBase64(bytes){let binary='';for(let i=0;i<bytes.length;i+=0x8000)binary+=String.fromCharCode(...bytes.subarray(i,i+0x8000));return btoa(binary)}
+function fromBase64(value){return Uint8Array.from(atob(value),c=>c.charCodeAt(0))}
+async function backupKey(password,salt,usages){
+  if(!crypto.subtle)throw new Error('Encrypted backups require a secure browser connection');
+  const material=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:BACKUP_ITERATIONS,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,usages);
+}
+function showBackupOptions(){
+  $('#modal').innerHTML=`<div class="ov"><div class="md" style="max-width:460px"><h2>Backup and restore</h2><p class="st">Backups contain all shop records and are encrypted with a password you choose. Keep the password safe; it cannot be recovered.</p><button class="btn" style="width:100%;margin:8px 0" data-act="backup-create">Backup to local storage</button><button class="btn g" style="width:100%" data-act="backup-pick">Restore from local file</button><input id="backup-file" type="file" accept=".json,application/json" style="display:none"><p class="st" style="margin:12px 0 0">Restoring replaces the current shop records. User accounts and passwords are not changed.</p><p style="margin-bottom:0"><button class="btn g" data-act="close">Close</button></p></div></div>`;
+  applyLang($('#modal'));
+}
+function showBackupPassword(){
+  $('#modal').innerHTML=`<div class="ov"><div class="md" style="max-width:440px"><h2>Create encrypted backup</h2><label for="bpw">Backup password (at least 8 characters)</label><input id="bpw" type="password" autocomplete="new-password"><label for="bpw2" style="margin-top:10px">Confirm password</label><input id="bpw2" type="password" autocomplete="new-password"><p class="st" id="bke" style="color:var(--bd);min-height:22px"></p><button class="btn" data-act="backup-save">Create encrypted backup</button> <button class="btn g" data-act="close">Cancel</button></div></div>`;
+  applyLang($('#modal'));
+}
+function showRestorePassword(){
+  $('#modal').innerHTML=`<div class="ov"><div class="md" style="max-width:440px"><h2>Restore from local file</h2><p class="st">Selected file: ${esc(backupFile.name)}. Restoring replaces all current shop records. This cannot be undone.</p><label for="brpw">Backup password</label><input id="brpw" type="password" autocomplete="current-password"><p class="st" id="bre" style="color:var(--bd);min-height:22px"></p><button class="btn" data-act="backup-restore">Restore data</button> <button class="btn g" data-act="close">Cancel</button></div></div>`;
+  applyLang($('#modal'));
+}
+async function createBackup(){
+  const error=$('#bke'),password=$('#bpw').value;
+  if(password.length<8){error.textContent='Use at least 8 characters for the backup password';return}
+  if(password!==$('#bpw2').value){error.textContent='Passwords do not match';return}
+  try{
+    const data=await api('/api/backup');
+    const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12));
+    const key=await backupKey(password,salt,['encrypt']);
+    const ciphertext=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(BACKUP_AAD)},key,new TextEncoder().encode(JSON.stringify(data)));
+    const file={format:'shop-ledger-encrypted-backup',version:1,iterations:BACKUP_ITERATIONS,salt:toBase64(salt),iv:toBase64(iv),ciphertext:toBase64(new Uint8Array(ciphertext))};
+    const url=URL.createObjectURL(new Blob([JSON.stringify(file)],{type:'application/json'})),link=document.createElement('a');
+    link.href=url;link.download=`shop-ledger-backup-${new Date().toISOString().slice(0,10)}.json`;document.body.appendChild(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    $('#modal').innerHTML='';toast('Encrypted backup downloaded');
+  }catch(error){if($('#bke'))$('#bke').textContent=error.message||'Backup failed'}
+}
+async function restoreBackup(){
+  const error=$('#bre'),password=$('#brpw').value;
+  if(!password){error.textContent='Enter the backup password';return}
+  try{
+    const file=JSON.parse(await backupFile.text());
+    if(file.format!=='shop-ledger-encrypted-backup'||file.version!==1||file.iterations!==BACKUP_ITERATIONS||!file.salt||!file.iv||!file.ciphertext)throw new Error('This is not a supported encrypted backup');
+    const key=await backupKey(password,fromBase64(file.salt),['decrypt']);
+    const plaintext=await crypto.subtle.decrypt({name:'AES-GCM',iv:fromBase64(file.iv),additionalData:new TextEncoder().encode(BACKUP_AAD)},key,fromBase64(file.ciphertext));
+    const backup=JSON.parse(new TextDecoder().decode(plaintext));
+    if(backup.format!=='shop-ledger-backup'||backup.version!==1)throw new Error('The backup contents are not supported');
+    await api('/api/backup/restore',{method:'POST',body:JSON.stringify(backup)});
+    backupFile=null;$('#modal').innerHTML='';await refreshState();render();toast('Shop data restored');
+  }catch(error){
+    if($('#bre'))$('#bre').textContent=error.name==='OperationError'?'Incorrect password or damaged backup':error.message||'Restore failed';
+  }
+}
 async function doChpw(){const e=$('#cpe'),n=$('#cp1').value;
   if(n.length<4)return e.textContent=tt('Use at least 4 characters','কমপক্ষে ৪ অক্ষর দিন');if(n!==$('#cp2').value)return e.textContent=tt('Passwords do not match','পাসওয়ার্ড মেলেনি');
   try{await api('/api/password',{method:'POST',body:JSON.stringify({current_password:$('#cp0').value,new_password:n})});$('#modal').innerHTML='';toast('Password changed')}
@@ -458,6 +514,11 @@ document.addEventListener('click',e=>{
   if(a==='fullbd'){$('#bd').value=Math.round((parseFloat($('#bq').value)||0)*P($('#bc').value))/100||'';$('#bd').dispatchEvent(new Event('input',{bubbles:true}))}
   if(a==='hcancel')$('#hold').innerHTML='';
   if(a==='unlock')doUnlock();if(a==='lock')lockNow();if(a==='chpw')showChpw();if(a==='chpw2')doChpw();
+  if(a==='backup-options')showBackupOptions();
+  if(a==='backup-create')showBackupPassword();
+  if(a==='backup-pick')$('#backup-file').click();
+  if(a==='backup-save')createBackup();
+  if(a==='backup-restore')restoreBackup();
   if(a==='rmprod'){const p=prod(b.dataset.id);holdConfirm('Remove product',`<p><b>${esc(p.name)}</b></p><p class="st">It will be hidden from selling and stock. Its history is kept and you can restore it later.</p>`,'Hold to remove',async()=>{try{await api('/api/products/'+encodeURIComponent(b.dataset.id)+'/remove',{method:'POST'});await refreshState();toast('Product removed');render()}catch(e){toast(e.message)}})}
   if(a==='restore'){prod(b.dataset.id).gone=false;save();toast('Product restored');render()}
   if(a==='reqno'){const o=S.orders.find(x=>x.id===b.dataset.id);if(o)api('/api/orders/'+encodeURIComponent(o.id)+'/reject',{method:'POST'}).then(async()=>{await refreshState();render()}).catch(e=>toast(e.message))}
@@ -495,7 +556,6 @@ document.addEventListener('click',e=>{
   if(a==='csv'){const pre=rp[mode],ss=S.sales.filter(s=>ymd(s.ts).startsWith(pre));
     const r=['date,payment,items,discount,total'].concat(ss.map(s=>[new Date(s.ts).toISOString(),s.pay,'"'+s.items.map(i=>i.qty+' '+i.unit+' '+i.name).join('; ')+'"',s.disc/100,s.total/100].join(',')));
     saveFile('sales-'+pre+'.csv',r.join('\n'))}
-  if(a==='reset'){seed();cart=[];cu={p:'',n:'',a:''};['sl-orders','sl-catalog','sl-mine','sl-agent','sl-agentid'].forEach(k=>localStorage.removeItem(k));save();toast('All app data cleared');render()}
 });
 document.addEventListener('input',e=>{
   if(e.target.id==='q'){q=e.target.value;render()}
@@ -508,6 +568,11 @@ document.addEventListener('input',e=>{
   if(['bq','bc','bd'].includes(e.target.id)){const h=$('#bh'),t=Math.round((parseFloat($('#bq').value)||0)*P($('#bc').value)),bd=$('#bd').value,p=Math.min(P(bd),t);if(h)h.textContent='Total '+TK(t)+' · Paid '+TK(p)+' · Due to supplier '+TK(t-p)}
 });
 document.addEventListener('change',e=>{const t=e.target;
+  if(t.id==='backup-file'){
+    const file=t.files&&t.files[0];if(!file)return;
+    if(file.size>50*1024*1024){backupFile=null;toast('Backup file is too large');return}
+    backupFile=file;showRestorePassword();return;
+  }
   if(t.id==='cp'){const m=[...S.sales].reverse().find(x=>x.cust&&x.cust.p===t.value.trim());if(m&&!cu.n){cu.n=m.cust.n;cu.a=m.cust.a||'';render()}}
   if(t.dataset.qty!==undefined){const c=cart[+t.dataset.qty],v=Math.max(0,parseFloat(t.value)||0),s=stock(c.pid);if(v>s)toast('Only '+s+' '+c.unit+' in stock');c.qty=Math.min(v,s)||1;render()}
   if(t.dataset.price){const p=prod(t.dataset.price);api('/api/products',{method:'POST',body:JSON.stringify({id:p.id,name:p.name,bangla_name:p.bn||'',unit:p.unit,sell_price:P(t.value),cost_price:p.cost,reorder_level:p.reorder||0})}).then(async()=>{await refreshState();toast('Price updated');render()}).catch(e=>toast(e.message))}
