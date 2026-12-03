@@ -23,7 +23,10 @@ async function api(path,options={}){
   return data;
 }
 async function refreshState(){
-  try{S=await api(FIELD?'/api/catalog':'/api/state')}catch(e){S=S||emptyState();toast(e.message)}
+  try{
+    S=await api(FIELD?'/api/catalog':'/api/state');
+    if(!FIELD&&S.pays)S.pays=S.pays.map(p=>({...p,kind:p.kind==='receivable'?'rec':p.kind==='payable'?'pay':p.kind}));
+  }catch(e){S=S||emptyState();toast(e.message)}
   return S;
 }
 async function load(){
@@ -539,7 +542,7 @@ document.addEventListener('click',e=>{
     })}
   if(a==='settle'){const kind=b.dataset.kind,key=b.dataset.key,amt=P($('#pa').value),r=parties(kind).find(x=>x.k===key);
     if(!amt||amt<=0)return toast('Enter an amount');if(amt>r.due)return toast('More than the balance due ('+TK(r.due)+')');
-    api('/api/payments',{method:'POST',body:JSON.stringify({kind,party_name:r.n,party_phone:r.p||null,amount:amt,method:$('#pm').value,note:$('#pn2').value.trim()})}).then(async y=>{await refreshState();toast('Recorded '+TK(amt));if(tab==='acct')render();showDocX('pay',{...y,kind,party:key,amt,name:y.party_name,phone:y.party_phone,ts:y.created_at,method:y.method,note:y.note})}).catch(e=>toast(e.message))}
+    api('/api/payments',{method:'POST',body:JSON.stringify({kind:kind==='rec'?'receivable':'payable',party_name:r.n,party_phone:r.p||null,amount:amt,method:$('#pm').value,note:$('#pn2').value.trim()})}).then(async y=>{await refreshState();toast('Recorded '+TK(amt));if(tab==='acct')render();showDocX('pay',{...y,kind,party:key,amt,name:y.party_name,phone:y.party_phone,ts:y.created_at,method:y.method,note:y.note})}).catch(e=>toast(e.message))}
   if(a==='close')$('#modal').innerHTML='';
   if(a==='print'){try{window.print()}catch(e){toast('Printing is not available here. Use Download.')}}
   if(a==='sync'){(async()=>{let n=0;for(const x of S.sales.filter(y=>!y.cloud))if(await push(x))n++;toast(DB?n+' invoice(s) saved to cloud':'Cloud is not connected');render()})()}
