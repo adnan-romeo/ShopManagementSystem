@@ -1,0 +1,369 @@
+require('dotenv').config();
+
+const express = require('express');
+const crypto = require('crypto');
+const { db, initializeDatabase, pool } = require('./db');
+
+const app = express();
+
+app.use(express.json({ limit: '5mb' }));
+
+function uuid() { return crypto.randomUUID(); }
+function integerMoney(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) throw new Error('Money must be a finite number');
+  return Math.round(n);
+}
+async function nextNumber(prefix, key, database = db) {
+  const row = await database.prepare(`INSERT INTO doc_counters(key, prefix, last_number)
+    VALUES (?, ?, 1)
+    ON CONFLICT(key) DO UPDATE SET last_number = doc_counters.last_number + 1, prefix = EXCLUDED.prefix
+    RETURNING last_number`).get(key, prefix);
+  return `${prefix}-${String(row.last_number).padStart(6, '0')}`;
+}
+function hashPassword(password) {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return `scrypt$${salt}$${crypto.scryptSync(password, salt, 64).toString('hex')}`;
+}
+function verifyPassword(password, stored) {
+  const [name, salt, digest] = String(stored).split('$');
+  if (name !== 'scrypt') return false;
+  const actual = crypto.scryptSync(password, salt, 64).toString('hex');
+  const expected = Buffer.from(digest, 'hex');
+  return crypto.timingSafeEqual(actual && Buffer.from(actual, 'hex'), expected);
+}
+async function productStock(productId, database = db) {
+  return (await database.prepare('SELECT COALESCE(SUM(qty), 0) AS qty FROM stock_movements WHERE product_id = ?').get(productId)).qty;
+}
+function requireFields(body, fields) {
+  for (const field of fields) {
+    if (body[field] === undefined || body[field] === null || body[field] === '') {
+      throw new Error(`Missing field: ${field}`);
+    }
+  }
+}
+function roundQty(value, unit) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) throw new Error('Quantity must be positive');
+  return ['kg', 'litre'].includes(unit) ? Math.round(n * 1000) : Math.round(n);
+}
+function quantityForMoney(qty, unit) {
+  return ['kg', 'litre'].includes(unit) ? qty / 1000 : qty;
+}
+function fuzzy(text, query) {
+  if (!query) return true;
+  return String(text || '').toLowerCase().includes(query.toLowerCase());
+}
+
+const adminUsername = process.env.SHOP_LEDGER_ADMIN_USER || 'admin';
+const adminPassword = process.env.SHOP_LEDGER_ADMIN_PASSWORD || 'admin123';
+async function initializeAdmin() {
+  const admin = await db.prepare('SELECT id FROM users WHERE username = ?').get(adminUsername);
+  if (!admin) {
+    await db.prepare(`INSERT INTO users(id, username, password_hash, role, order_taker_id, created_at)
+      VALUES (?, ?, ?, 'admin', NULL, ?)`)
+      .run(uuid(), adminUsername, hashPassword(adminPassword), Date.now());
+  }
+}
+
+app.post('/api/login', async (req, res) => {
+  try {
+    const user = await db.prepare('SELECT * FROM users WHERE username = ? AND removed = 0').get(req.body.username);
+    if (!user || !verifyPassword(req.body.password || '', user.password_hash)) {
+      return res.status(401).json({ error: 'Invalid username or password' });
+    }
+    res.json({ id: user.id, username: user.username, role: user.role, order_taker_id: user.order_taker_id });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+
+app.get('/api/products', async (req, res) => {
+  const rows = await db.prepare('SELECT * FROM products WHERE removed = 0 ORDER BY created_at, name').all();
+  res.json(await Promise.all(rows.map(async p => ({ ...p, stock: await productStock(p.id) }))));
+});
+app.post('/api/products', async (req, res) => {
+  try {
+    requireFields(req.body, ['name', 'unit', 'sell_price', 'cost_price']);
+    const id = req.body.id || uuid();
+    const existing = await db.prepare('SELECT id FROM products WHERE id = ?').get(id);
+    const values = [req.body.name.trim(), req.body.bangla_name || '', req.body.unit,
+      integerMoney(req.body.sell_price), integerMoney(req.body.cost_price),
+      integerMoney(req.body.reorder_level || 0), id];
+    if (existing) {
+      await db.prepare(`UPDATE products SET name=?, bangla_name=?, unit=?, sell_price=?, cost_price=?, reorder_level=? WHERE id=?`).run(...values);
+    } else {
+      await db.prepare(`INSERT INTO products(id,name,bangla_name,unit,sell_price,cost_price,reorder_level,removed,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?)`).run(id, ...values.slice(0, 6), 0, Date.now());
+    }
+    if (Number(req.body.opening_quantity) > 0) {
+      await db.prepare(`INSERT INTO stock_movements(id,product_id,qty,type,reference,created_at)
+        VALUES (?,?,?,?,?,?)`).run(uuid(), id, roundQty(req.body.opening_quantity, req.body.unit), 'purchase', 'Opening stock', Date.now());
+    }
+    res.status(existing ? 200 : 201).json(await db.prepare('SELECT * FROM products WHERE id = ?').get(id));
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.post('/api/products/:id/remove', async (req, res) => {
+  await db.prepare('UPDATE products SET removed = 1 WHERE id = ?').run(req.params.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/purchases', async (req, res) => {
+  const tx = async database => {
+    requireFields(req.body, ['product_id', 'qty', 'unit_cost']);
+    const product = await database.prepare('SELECT * FROM products WHERE id = ? AND removed = 0').get(req.body.product_id);
+    if (!product) throw new Error('Product not found');
+    const qty = roundQty(req.body.qty, product.unit);
+    const unitCost = integerMoney(req.body.unit_cost);
+    const total = Math.round(quantityForMoney(qty, product.unit) * unitCost);
+    const paid = Math.min(integerMoney(req.body.paid || 0), total);
+    const supplier = String(req.body.supplier || 'Cash purchase').trim();
+    let supplierId = null;
+    let supplierRow = await database.prepare('SELECT id FROM suppliers WHERE name=? AND removed=0').get(supplier);
+    if (!supplierRow && supplier !== 'Cash purchase') {
+      supplierId = uuid();
+      await database.prepare('INSERT INTO suppliers(id,name,removed,created_at) VALUES (?,?,0,?)').run(supplierId, supplier, Date.now());
+    } else if (supplierRow) {
+      supplierId = supplierRow.id;
+    }
+    const no = await nextNumber('PUR', 'PURCHASE', database);
+    const id = uuid();
+    await database.prepare(`INSERT INTO purchases(id,no,supplier_id,supplier_name,product_id,qty,unit,unit_cost,total,paid,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(id, no, supplierId, supplier, product.id, qty, product.unit, unitCost, total, paid, Date.now());
+    await database.prepare(`INSERT INTO stock_movements(id,product_id,qty,type,reference,created_at)
+      VALUES (?,?,?,?,?,?)`).run(uuid(), product.id, qty, 'purchase', supplier, Date.now());
+    return database.prepare('SELECT * FROM purchases WHERE id = ?').get(id);
+  };
+  try { res.json(await db.transaction(tx)); } catch (error) { res.status(400).json({ error: error.message }); }
+});
+
+app.post('/api/sales', async (req, res) => {
+  const tx = async database => {
+    requireFields(req.body, ['items', 'payment_method']);
+    if (!Array.isArray(req.body.items) || !req.body.items.length) throw new Error('Sale items are required');
+    const items = [];
+    let subtotal = 0;
+    for (const item of req.body.items) {
+      const product = await database.prepare('SELECT * FROM products WHERE id = ? AND removed = 0').get(item.product_id);
+      if (!product) throw new Error(`Product not found: ${item.product_id}`);
+      const qty = roundQty(item.qty, product.unit);
+      if (await productStock(product.id, database) < qty) throw new Error(`Insufficient stock: ${product.name}`);
+      const price = integerMoney(item.price ?? product.sell_price);
+      const cost = integerMoney(item.cost ?? product.cost_price);
+      const line = Math.round(quantityForMoney(qty, product.unit) * price);
+      subtotal += line;
+      items.push({ product_id: product.id, name: product.name, unit: product.unit, qty, price, cost });
+    }
+    const discount = Math.min(integerMoney(req.body.discount || 0), subtotal);
+    const total = subtotal - discount;
+    const paid = Math.min(integerMoney(req.body.paid || 0), total);
+    const no = await nextNumber('INV', 'INVOICE', database);
+    const id = uuid();
+    const customer = req.body.customer || null;
+    if (paid < total && (!customer?.name || !customer?.phone)) throw new Error('Customer name and phone are required for a balance due');
+    let customerId = null;
+    if (customer?.name) {
+      let customerRow = await database.prepare('SELECT id FROM customers WHERE phone=? AND removed=0').get(customer.phone || '');
+      if (!customerRow) {
+        customerId = uuid();
+        await database.prepare('INSERT INTO customers(id,name,phone,address,removed,created_at) VALUES (?,?,?,?,0,?)')
+          .run(customerId, customer.name, customer.phone || null, customer.address || null, Date.now());
+      } else {
+        customerId = customerRow.id;
+      }
+    }
+    await database.prepare(`INSERT INTO sales(id,no,customer_id,customer_name,customer_phone,customer_address,discount,total,paid,payment_method,agent_id,agent_name,request_no,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, no, customerId, customer?.name || null, customer?.phone || null, customer?.address || null,
+      discount, total, paid, req.body.payment_method, req.body.agent_id || null, req.body.agent_name || null, req.body.request_no || null, Date.now());
+    const saleItem = database.prepare('INSERT INTO sale_items(id,sale_id,product_id,name,unit,qty,price,cost) VALUES (?,?,?,?,?,?,?,?)');
+    const move = database.prepare('INSERT INTO stock_movements(id,product_id,qty,type,reference,created_at) VALUES (?,?,?,?,?,?)');
+    for (const item of items) {
+      await saleItem.run(uuid(), id, item.product_id, item.name, item.unit, item.qty, item.price, item.cost);
+      await move.run(uuid(), item.product_id, -item.qty, 'sale', no, Date.now());
+    }
+    return database.prepare('SELECT * FROM sales WHERE id = ?').get(id);
+  };
+  try { res.json(await db.transaction(tx)); } catch (error) { res.status(400).json({ error: error.message }); }
+});
+
+app.get('/api/orders', async (req, res) => {
+  const orders = await db.prepare('SELECT * FROM orders ORDER BY created_at DESC').all();
+  res.json(await Promise.all(orders.map(async o => ({
+    ...o, items: await db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(o.id)
+  }))));
+});
+app.post('/api/orders', async (req, res) => {
+  try {
+    requireFields(req.body, ['customer_name', 'customer_phone', 'items']);
+    if (!Array.isArray(req.body.items) || !req.body.items.length) throw new Error('Order items are required');
+    const no = await nextNumber('REQ', 'REQUEST');
+    const id = uuid();
+    await db.prepare(`INSERT INTO orders(id,no,status,customer_name,customer_phone,customer_address,agent_id,agent_name,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?)`).run(id, no, 'pending', req.body.customer_name, req.body.customer_phone,
+      req.body.customer_address || null, req.body.agent_id || null, req.body.agent_name || null, Date.now());
+    const itemStmt = db.prepare('INSERT INTO order_items(id,order_id,product_id,name,unit,qty,price) VALUES (?,?,?,?,?,?,?)');
+    for (const item of req.body.items) {
+      const product = await db.prepare('SELECT * FROM products WHERE id=? AND removed=0').get(item.product_id);
+      if (!product) throw new Error(`Product not found: ${item.product_id}`);
+      await itemStmt.run(uuid(), id, product.id, product.name, product.unit,
+        roundQty(item.qty, product.unit), integerMoney(item.price ?? product.sell_price));
+    }
+    res.status(201).json(await db.prepare('SELECT * FROM orders WHERE id=?').get(id));
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.post('/api/orders/:id/confirm', async (req, res) => {
+  const tx = async database => {
+    const order = await database.prepare('SELECT * FROM orders WHERE id=?').get(req.params.id);
+    if (!order) throw new Error('Order not found');
+    if (order.status !== 'pending') throw new Error('Order is no longer pending');
+    const rows = await database.prepare('SELECT * FROM order_items WHERE order_id=?').all(order.id);
+    const items = rows.map(i => ({ product_id: i.product_id, qty: i.qty, price: i.price }));
+    let subtotal = 0;
+    for (const item of items) {
+      const stock = await productStock(item.product_id, database);
+      if (stock < item.qty) throw new Error('Insufficient stock');
+      const product = await database.prepare('SELECT cost_price FROM products WHERE id=?').get(item.product_id);
+      item.cost = product.cost_price;
+      const row = await database.prepare('SELECT unit FROM products WHERE id=?').get(item.product_id);
+      subtotal += Math.round(quantityForMoney(item.qty, row.unit) * item.price);
+    }
+    const paid = Math.min(integerMoney(req.body.paid || 0), subtotal);
+    const saleId = uuid();
+    const saleNo = await nextNumber('INV', 'INVOICE', database);
+    await database.prepare(`INSERT INTO sales(id,no,customer_name,customer_phone,customer_address,total,paid,discount,payment_method,agent_id,agent_name,request_no,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(saleId, saleNo, order.customer_name, order.customer_phone, order.customer_address,
+      subtotal, paid, 0, req.body.payment_method || 'Cash', order.agent_id, order.agent_name, order.no, Date.now());
+    const saleItem = database.prepare('INSERT INTO sale_items(id,sale_id,product_id,name,unit,qty,price,cost) VALUES (?,?,?,?,?,?,?,?)');
+    const move = database.prepare('INSERT INTO stock_movements(id,product_id,qty,type,reference,created_at) VALUES (?,?,?,?,?,?)');
+    for (const row of rows) {
+      const product = await database.prepare('SELECT cost_price FROM products WHERE id=?').get(row.product_id);
+      await saleItem.run(uuid(), saleId, row.product_id, row.name, row.unit, row.qty, row.price, product.cost_price);
+      await move.run(uuid(), row.product_id, -row.qty, 'sale', saleNo, Date.now());
+    }
+    await database.prepare('UPDATE orders SET status=?, sale_id=?, sale_no=? WHERE id=?').run('confirmed', saleId, saleNo, order.id);
+    return database.prepare('SELECT * FROM orders WHERE id=?').get(order.id);
+  };
+  try { res.json(await db.transaction(tx)); } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.post('/api/orders/:id/reject', async (req, res) => {
+  await db.prepare('UPDATE orders SET status=? WHERE id=? AND status=?').run('rejected', req.params.id, 'pending');
+  res.json({ ok: true });
+});
+
+app.post('/api/payments', async (req, res) => {
+  try {
+    requireFields(req.body, ['kind', 'party_name', 'amount', 'method']);
+    if (!['receivable', 'payable'].includes(req.body.kind)) throw new Error('Invalid payment kind');
+    const amount = integerMoney(req.body.amount);
+    if (amount <= 0) throw new Error('Payment amount must be positive');
+    const no = await nextNumber(req.body.kind === 'receivable' ? 'RCT' : 'PAY', req.body.kind === 'receivable' ? 'RECEIPT' : 'PAYMENT');
+    const id = uuid();
+    await db.prepare(`INSERT INTO payments(id,no,kind,party_name,party_phone,amount,method,note,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?)`).run(id, no, req.body.kind, req.body.party_name, req.body.party_phone || null,
+      amount, req.body.method, req.body.note || null, Date.now());
+    res.status(201).json(await db.prepare('SELECT * FROM payments WHERE id=?').get(id));
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+
+app.get('/api/accounts/receivable', async (req, res) => {
+  const sales = await db.prepare(`SELECT customer_name AS name, customer_phone AS phone,
+    SUM(total) AS billed, SUM(paid) AS initially_paid
+    FROM sales WHERE customer_name IS NOT NULL GROUP BY customer_name, customer_phone`).all();
+  const collections = await db.prepare(`SELECT party_name, SUM(amount) AS amount FROM payments WHERE kind='receivable' GROUP BY party_name`).all();
+  const map = new Map(collections.map(p => [p.party_name, p.amount]));
+  res.json(sales.map(r => ({ name: r.name, phone: r.phone, billed: r.billed,
+    paid: r.initially_paid + (map.get(r.name) || 0), due: r.billed - r.initially_paid - (map.get(r.name) || 0) }))
+    .filter(r => r.due > 0));
+});
+app.get('/api/accounts/payable', async (req, res) => {
+  const rows = await db.prepare(`SELECT supplier_name AS name, SUM(total) AS billed, SUM(paid) AS paid
+    FROM purchases GROUP BY supplier_name`).all();
+  const payments = await db.prepare(`SELECT party_name, SUM(amount) AS amount FROM payments WHERE kind='payable' GROUP BY party_name`).all();
+  const map = new Map(payments.map(p => [p.party_name, p.amount]));
+  res.json(rows.map(r => ({ name: r.name, billed: r.billed, paid: r.paid + (map.get(r.name) || 0),
+    due: r.billed - r.paid - (map.get(r.name) || 0) })).filter(r => r.due > 0));
+});
+
+app.get('/api/reports', async (req, res) => {
+  const mode = ['day', 'month', 'year'].includes(req.query.mode) ? req.query.mode : 'day';
+  res.json({ mode, sales: await db.prepare('SELECT * FROM sales').all(),
+    expenses: await db.prepare('SELECT * FROM expenses').all() });
+});
+app.get('/api/reports/order-takers', async (req, res) => {
+  const rows = await db.prepare(`SELECT agent_id, agent_name, COUNT(*) AS orders, SUM(total) AS sales
+    FROM sales WHERE agent_id IS NOT NULL GROUP BY agent_id, agent_name ORDER BY sales DESC`).all();
+  res.json(rows);
+});
+app.get('/api/expenses', async (req, res) => res.json(await db.prepare('SELECT * FROM expenses ORDER BY created_at DESC').all()));
+app.post('/api/expenses', async (req, res) => {
+  try {
+    requireFields(req.body, ['category', 'amount']);
+    const id = uuid();
+    await db.prepare('INSERT INTO expenses(id,category,amount,note,created_at) VALUES (?,?,?,?,?)')
+      .run(id, req.body.category, integerMoney(req.body.amount), req.body.note || null, Date.now());
+    res.status(201).json(await db.prepare('SELECT * FROM expenses WHERE id=?').get(id));
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+app.get('/api/documents', async (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase();
+  const documents = [];
+  for (const s of await db.prepare('SELECT * FROM sales ORDER BY created_at DESC').all()) {
+    if (fuzzy(`${s.no} ${s.customer_name} ${s.customer_phone}`, q)) documents.push({ type: 'sale', ...s });
+  }
+  for (const p of await db.prepare('SELECT * FROM purchases ORDER BY created_at DESC').all()) {
+    if (fuzzy(`${p.no} ${p.supplier_name}`, q)) documents.push({ type: 'purchase', ...p });
+  }
+  for (const p of await db.prepare('SELECT * FROM payments ORDER BY created_at DESC').all()) {
+    if (fuzzy(`${p.no} ${p.party_name} ${p.party_phone}`, q)) documents.push({ type: 'payment', ...p });
+  }
+  res.json(documents);
+});
+
+app.get('/api/state', async (req, res) => {
+  const frontQty = (qty, unit) => ['kg', 'litre'].includes(unit) ? qty / 1000 : qty;
+  const products = (await db.prepare('SELECT * FROM products WHERE removed=0').all()).map(p => ({
+    id:p.id,name:p.name,bn:p.bangla_name||'',unit:p.unit,sell:p.sell_price,cost:p.cost_price,reorder:p.reorder_level
+  }));
+  const moves = (await db.prepare(`SELECT m.id,m.product_id AS pid,m.qty,m.type,m.reference AS ref,m.created_at AS ts,p.unit
+    FROM stock_movements m JOIN products p ON p.id=m.product_id`).all()).map(m => ({
+      id:m.id,pid:m.pid,qty:frontQty(m.qty,m.unit),type:m.type,ref:m.ref,ts:m.ts
+    }));
+  const saleRows = await db.prepare('SELECT * FROM sales ORDER BY created_at').all();
+  const sales = await Promise.all(saleRows.map(async s => ({
+    id:s.id,no:s.no,ts:s.created_at,disc:s.discount,total:s.total,paid:s.paid,pay:s.payment_method,cloud:true,
+    cust:s.customer_name ? {n:s.customer_name,p:s.customer_phone||'',a:s.customer_address||''}:null,
+    agentId:s.agent_id||'',agent:s.agent_name||'',reqNo:s.request_no||'',
+    items:(await db.prepare('SELECT product_id AS pid,name,unit,qty,price,cost FROM sale_items WHERE sale_id=?').all(s.id))
+      .map(i => ({...i, qty:frontQty(i.qty,i.unit)}))
+  })));
+  const exps = await db.prepare('SELECT id,category AS cat,amount AS amt,note,created_at AS ts FROM expenses').all();
+  const buys = (await db.prepare('SELECT id,no,supplier_name AS supplier,product_id AS pid,qty,unit,unit_cost AS unitCost,total,paid,created_at AS ts FROM purchases').all())
+    .map(b => ({...b, qty:frontQty(b.qty,b.unit)}));
+  const pays = await db.prepare(`SELECT id,no,kind AS kind,party_name AS party,party_name AS name,party_phone AS phone,
+    amount AS amt,method,note,created_at AS ts FROM payments`).all();
+  const orderRows = await db.prepare('SELECT * FROM orders ORDER BY created_at DESC').all();
+  const orders = await Promise.all(orderRows.map(async o => ({
+    id:o.id,no:o.no,ts:o.created_at,status:o.status,cust:{n:o.customer_name,p:o.customer_phone||'',a:o.customer_address||''},
+    agentId:o.agent_id||'',agent:o.agent_name||'',saleNo:o.sale_no||'',
+    items:(await db.prepare('SELECT product_id AS pid,name,unit,qty,price FROM order_items WHERE order_id=?').all(o.id))
+      .map(i => ({...i, qty:frontQty(i.qty,i.unit)}))
+  })));
+  res.json({products,moves,sales,exps,buys,pays,orders,
+    seq:sales.length,seqB:buys.length,seqP:pays.length});
+});
+
+app.use(express.static(__dirname));
+
+async function start() {
+  await initializeDatabase();
+  await initializeAdmin();
+  app.listen(Number(process.env.PORT || 3000), () => {
+    console.log(`Shop Ledger running at http://localhost:${process.env.PORT || 3000}`);
+  });
+}
+
+start().catch(async error => {
+  console.error('Failed to start Shop Ledger:', error);
+  await pool.end();
+  process.exitCode = 1;
+});
