@@ -14,13 +14,16 @@ function mv(pid,qty,type,ref,ts){S.moves.push({id:uid(),pid,qty,type,ref,ts:ts||
 function emptyState(){return {products:[],moves:[],sales:[],exps:[],buys:[],pays:[],orders:[],seq:0,seqB:0,seqP:0}}
 function seed(){S=emptyState()}
 async function api(path,options={}){
-  const response=await fetch(path,{headers:{'Content-Type':'application/json'},...options});
+  const response=await fetch(path,{headers:{'Content-Type':'application/json'},credentials:'same-origin',...options});
   const data=await response.json().catch(()=>({}));
-  if(!response.ok)throw new Error(data.error||'Request failed');
+  if(!response.ok){
+    if(response.status===401&&path!=='/api/login'&&!FIELD)showLock();
+    throw new Error(data.error||'Request failed');
+  }
   return data;
 }
 async function refreshState(){
-  try{S=await api('/api/state')}catch(e){S=S||emptyState();toast(e.message)}
+  try{S=await api(FIELD?'/api/catalog':'/api/state')}catch(e){S=S||emptyState();toast(e.message)}
   return S;
 }
 async function load(){
@@ -322,16 +325,15 @@ Order request|অর্ডার অনুরোধ
 Request|অনুরোধ
 My requests|আমার অনুরোধ
 Field app link|ফিল্ড অ্যাপের লিংক
+Username|ব্যবহারকারীর নাম
+Sign in|সাইন ইন
+Invalid username or password|ভুল ব্যবহারকারীর নাম বা পাসওয়ার্ড
 Password|পাসওয়ার্ড
-Confirm password|পাসওয়ার্ড নিশ্চিত করুন
-Enter password|পাসওয়ার্ড দিন
-Set a password|পাসওয়ার্ড সেট করুন
-Unlock|আনলক
-Save password|পাসওয়ার্ড সংরক্ষণ
 🔒 Lock|🔒 লক
 Change password|পাসওয়ার্ড পরিবর্তন
 Current password|বর্তমান পাসওয়ার্ড
 New password|নতুন পাসওয়ার্ড
+Confirm password|পাসওয়ার্ড নিশ্চিত করুন
 Save|সংরক্ষণ
 Best order taker|সেরা অর্ডার গ্রহণকারী
 Order taker ID|অর্ডার গ্রহণকারীর আইডি
@@ -399,24 +401,26 @@ function renderField(){
   `<div class="card wrap"><h2>My requests</h2>${my.length?`<table>${my.map(o=>`<tr><td>${o.no}</td><td>${new Date(o.ts).toLocaleString()}</td><td>${esc(o.cust.n)}</td><td class="n">${TK(o.items.reduce((a,i)=>a+Math.round(i.qty*i.price),0))}</td><td><span class="tag ${o.status==='pending'?'wr':o.status==='confirmed'?'ok':'bd'}">${{pending:'Pending',confirmed:'Confirmed',rejected:'Rejected'}[o.status]}</span></td></tr>`).join('')}</table>`:'<p class="st">Nothing sent yet.</p>'}</div>`;
   if(fqs){const i=$('#fq');if(i){i.focus();i.setSelectionRange(fqs.length,fqs.length)}}applyLang($('#app'))}
 
-let LOCKED=!FIELD,idle;
-const PWK='sl-pw',hashPw=async p=>{try{const b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('shop-ledger:'+p));return[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join('')}catch(e){return btoa('shop-ledger:'+p)}};
+let LOCKED=!FIELD,idle,AUTH_USER=null;
 const bump=()=>{clearTimeout(idle);if(!FIELD&&!LOCKED)idle=setTimeout(lockNow,600000)};
 const tt=(en,bn)=>lang==='bn'?bn:en;
-function showLock(){LOCKED=true;$('#modal').innerHTML='';$('#hold').innerHTML='';$('#app').innerHTML='';const has=!!lsGet(PWK,'');
-  $('#lock').innerHTML=`<div class="card" style="width:100%;max-width:380px;margin:0"><h1 style="font-size:22px">Shop Ledger</h1><p class="sub">${has?'Enter password':'Set a password'}</p><label>Password</label><input id="pw1" type="password" autocomplete="${has?'current-password':'new-password'}">${has?'':'<label style="margin-top:10px">Confirm password</label><input id="pw2" type="password" autocomplete="new-password">'}<p class="st" id="pwe" style="color:var(--bd);min-height:22px;margin:8px 0"></p><button class="btn" style="width:100%" data-act="unlock">${has?'Unlock':'Save password'}</button>${has?'':'<p class="st">Use at least 4 characters. It cannot be recovered, so keep it safe.</p>'}</div>`;
-  applyLang($('#lock'));setTimeout(()=>{const i=$('#pw1');if(i)i.focus()},50)}
-async function doUnlock(){const has=!!lsGet(PWK,''),p=$('#pw1').value,e=$('#pwe');
-  if(has){if(await hashPw(p)!==lsGet(PWK,''))return e.textContent=tt('Wrong password','ভুল পাসওয়ার্ড')}
-  else{if(p.length<4)return e.textContent=tt('Use at least 4 characters','কমপক্ষে ৪ অক্ষর দিন');if(p!==$('#pw2').value)return e.textContent=tt('Passwords do not match','পাসওয়ার্ড মেলেনি');lsSet(PWK,await hashPw(p))}
-  LOCKED=false;try{sessionStorage.setItem('sl-open','1')}catch(x){}$('#lock').innerHTML='';render();bump()}
-function lockNow(){try{sessionStorage.removeItem('sl-open')}catch(x){}showLock()}
+function showLock(){LOCKED=true;$('#modal').innerHTML='';$('#hold').innerHTML='';$('#app').innerHTML='';
+  $('#lock').innerHTML=`<div class="card" style="width:100%;max-width:380px;margin:0"><h1 style="font-size:22px">Shop Ledger</h1><p class="sub">Sign in</p><label>Username</label><input id="lu" autocomplete="username"><label style="margin-top:10px">Password</label><input id="pw1" type="password" autocomplete="current-password"><p class="st" id="pwe" style="color:var(--bd);min-height:22px;margin:8px 0"></p><button class="btn" style="width:100%" data-act="unlock">Sign in</button></div>`;
+  applyLang($('#lock'));setTimeout(()=>{const i=$('#lu');if(i)i.focus()},50)}
+async function doUnlock(){const e=$('#pwe');
+  try{
+    AUTH_USER=await api('/api/login',{method:'POST',body:JSON.stringify({username:$('#lu').value.trim(),password:$('#pw1').value})});
+    await load();LOCKED=false;$('#lock').innerHTML='';render();bump();
+  }catch(error){if(e)e.textContent=error.message==='Invalid username or password'?tt('Invalid username or password','ভুল ব্যবহারকারীর নাম বা পাসওয়ার্ড'):error.message}
+}
+async function lockNow(){showLock();AUTH_USER=null;try{await api('/api/logout',{method:'POST'})}catch(error){toast(error.message)}}
 function showChpw(){$('#modal').innerHTML=`<div class="ov"><div class="md" style="max-width:400px"><h2>Change password</h2><label>Current password</label><input id="cp0" type="password"><label style="margin-top:10px">New password</label><input id="cp1" type="password"><label style="margin-top:10px">Confirm password</label><input id="cp2" type="password"><p class="st" id="cpe" style="color:var(--bd);min-height:22px"></p><button class="btn" data-act="chpw2">Save</button> <button class="btn g" data-act="close">Cancel</button></div></div>`;applyLang($('#modal'))}
-async function doChpw(){const e=$('#cpe'),n=$('#cp1').value;if(await hashPw($('#cp0').value)!==lsGet(PWK,''))return e.textContent=tt('Current password is wrong','বর্তমান পাসওয়ার্ড ভুল');
+async function doChpw(){const e=$('#cpe'),n=$('#cp1').value;
   if(n.length<4)return e.textContent=tt('Use at least 4 characters','কমপক্ষে ৪ অক্ষর দিন');if(n!==$('#cp2').value)return e.textContent=tt('Passwords do not match','পাসওয়ার্ড মেলেনি');
-  lsSet(PWK,await hashPw(n));$('#modal').innerHTML='';toast('Password changed')}
+  try{await api('/api/password',{method:'POST',body:JSON.stringify({current_password:$('#cp0').value,new_password:n})});$('#modal').innerHTML='';toast('Password changed')}
+  catch(error){if(e)e.textContent=error.message}}
 ['click','keydown','pointerdown'].forEach(v=>document.addEventListener(v,bump));
-document.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.target.id==='pw1'||e.target.id==='pw2'))doUnlock()});
+document.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.target.id==='lu'||e.target.id==='pw1'))doUnlock()});
 function render(){if(FIELD)return renderField();if(LOCKED)return;
   $('#nav').innerHTML=Object.entries(TABS).map(([k,v])=>`<button class="${k===tab?'on':''}" data-tab="${k}">${v}${k==='req'&&pendN()?`<b class="bdg">${pendN()}</b>`:''}</button>`).join('');
   $('#app').innerHTML={sell:viewSell,req:viewReq,inv:viewInv,acct:viewAcct,stock:viewStock,exp:viewExp,rep:viewRep}[tab]();
@@ -512,19 +516,24 @@ document.addEventListener('change',e=>{const t=e.target;
   if(t.id==='rd'&&t.value){rp.day=t.value;render()}if(t.id==='rm'&&t.value){rp.month=t.value;render()}if(t.id==='ry'&&t.value){rp.year=t.value;render()}
 });
 async function initApp(){
-  await load();
-  if(!FIELD){
-    let o=null;try{o=sessionStorage.getItem('sl-open')}catch(e){}
-    if(o&&lsGet(PWK,''))LOCKED=false;else showLock();
-  }else{
+  try{localStorage.removeItem('sl-pw')}catch(e){}
+  if(FIELD){
     document.body.classList.add('field');
+    await refreshState();
     CAT={ts:Date.now(),items:S.products.map(p=>({...p,price:p.sell,stock:stock(p.id),name:p.name,bn:p.bn||''}))};
+    renderField();
+  }else{
+    try{
+      AUTH_USER=await api('/api/session');
+      await load();
+      LOCKED=false;
+      render();
+    }catch(error){showLock()}
   }
-  render();
 }
 initApp();
 document.head.insertAdjacentHTML('beforeend','<style>'+INVCSS+'</style>');
 (async()=>{try{DB=await window.claude.use('db')}catch(e){}try{DL=await window.claude.use('downloads')}catch(e){}
-$('#sy').innerHTML='<b>●</b> Saved to database<br>Server: '+(await fetch('/api/products').then(r=>r.ok).catch(()=>false)?'connected':'not connected');
+$('#sy').innerHTML='<b>●</b> Saved to database<br>Server: '+(await fetch('/api/health').then(r=>r.ok).catch(()=>false)?'connected':'not connected');
 if(FIELD){renderField()}
 else{pubCat()}})();

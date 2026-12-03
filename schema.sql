@@ -127,3 +127,13 @@ CREATE TABLE IF NOT EXISTS doc_counters (
   prefix TEXT NOT NULL,
   last_number INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS app_sessions (
+  sid VARCHAR NOT NULL PRIMARY KEY,
+  sess JSON NOT NULL,
+  expire TIMESTAMP(6) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS app_sessions_expire_idx ON app_sessions(expire);

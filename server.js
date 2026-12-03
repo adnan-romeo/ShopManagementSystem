@@ -2,11 +2,20 @@ require('dotenv').config();
 
 const express = require('express');
 const crypto = require('crypto');
+const path = require('path');
+const session = require('express-session');
+const PgSessionStore = require('connect-pg-simple')(session);
 const { db, initializeDatabase, pool } = require('./db');
 
 const app = express();
+let sessionMiddleware;
 
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '5mb' }));
+app.use((req, res, next) => {
+  if (!sessionMiddleware) return res.status(503).json({ error: 'Session service is starting' });
+  sessionMiddleware(req, res, next);
+});
 
 function uuid() { return crypto.randomUUID(); }
 function integerMoney(value) {
@@ -58,24 +67,139 @@ function fuzzy(text, query) {
 const adminUsername = process.env.SHOP_LEDGER_ADMIN_USER || 'admin';
 const adminPassword = process.env.SHOP_LEDGER_ADMIN_PASSWORD || 'admin123';
 async function initializeAdmin() {
-  const admin = await db.prepare('SELECT id FROM users WHERE username = ?').get(adminUsername);
-  if (!admin) {
-    await db.prepare(`INSERT INTO users(id, username, password_hash, role, order_taker_id, created_at)
-      VALUES (?, ?, ?, 'admin', NULL, ?)`)
-      .run(uuid(), adminUsername, hashPassword(adminPassword), Date.now());
+  await db.transaction(async database => {
+    const admin = await database.prepare('SELECT id FROM users WHERE username = ?').get(adminUsername);
+    const marker = await database.prepare('SELECT value FROM app_settings WHERE key = ?')
+      .get('admin_password_env_hash');
+    const environmentPasswordChanged = !marker || !verifyPassword(adminPassword, marker.value);
+    if (!admin) {
+      await database.prepare(`INSERT INTO users(id, username, password_hash, role, order_taker_id, created_at)
+        VALUES (?, ?, ?, 'admin', NULL, ?)`)
+        .run(uuid(), adminUsername, hashPassword(adminPassword), Date.now());
+    } else if (environmentPasswordChanged) {
+      await database.prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+        .run(hashPassword(adminPassword), admin.id);
+    }
+    if (environmentPasswordChanged) {
+      await database.prepare(`INSERT INTO app_settings(key, value) VALUES (?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = EXCLUDED.value`)
+        .run('admin_password_env_hash', hashPassword(adminPassword));
+    }
+  });
+}
+async function initializeSessions() {
+  const generatedSecret = crypto.randomBytes(32).toString('hex');
+  const setting = await db.prepare(`INSERT INTO app_settings(key, value) VALUES (?, ?)
+    ON CONFLICT(key) DO UPDATE SET value = app_settings.value
+    RETURNING value`).get('session_secret', generatedSecret);
+  const store = new PgSessionStore({ pool, tableName: 'app_sessions' });
+  sessionMiddleware = session({
+    name: 'shop-ledger.sid',
+    store,
+    secret: process.env.SESSION_SECRET || setting.value,
+    resave: false,
+    saveUninitialized: false,
+    cookie: {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER),
+      sameSite: 'lax',
+      maxAge: 12 * 60 * 60 * 1000
+    }
+  });
+}
+async function requireAuth(req, res, next) {
+  try {
+    if (!req.session.userId) return res.status(401).json({ error: 'Please sign in' });
+    const user = await db.prepare('SELECT id, username, role, order_taker_id FROM users WHERE id = ? AND removed = 0')
+      .get(req.session.userId);
+    if (!user) return res.status(401).json({ error: 'Please sign in again' });
+    req.authUser = user;
+    next();
+  } catch (error) {
+    next(error);
   }
 }
 
+app.get('/api/health', (req, res) => res.json({ ok: true }));
+app.get('/api/catalog', async (req, res) => {
+  const rows = await db.prepare(`SELECT p.id, p.name, p.bangla_name, p.unit, p.sell_price,
+    COALESCE(SUM(m.qty), 0) AS stock
+    FROM products p LEFT JOIN stock_movements m ON m.product_id = p.id
+    WHERE p.removed = 0 GROUP BY p.id ORDER BY p.created_at, p.name`).all();
+  const frontQty = (qty, unit) => ['kg', 'litre'].includes(unit) ? qty / 1000 : qty;
+  res.json({
+    products: rows.map(p => ({ id: p.id, name: p.name, bn: p.bangla_name || '', unit: p.unit, sell: p.sell_price })),
+    moves: rows.map(p => ({ id: p.id, pid: p.id, qty: frontQty(p.stock, p.unit) }))
+  });
+});
 app.post('/api/login', async (req, res) => {
   try {
-    const user = await db.prepare('SELECT * FROM users WHERE username = ? AND removed = 0').get(req.body.username);
-    if (!user || !verifyPassword(req.body.password || '', user.password_hash)) {
+    const username = String(req.body.username || '').trim();
+    const password = String(req.body.password || '');
+    const user = await db.prepare('SELECT * FROM users WHERE username = ? AND removed = 0').get(username);
+    if (!user || !verifyPassword(password, user.password_hash)) {
       return res.status(401).json({ error: 'Invalid username or password' });
     }
+    await new Promise((resolve, reject) => {
+      req.session.regenerate(error => error ? reject(error) : resolve());
+    });
+    req.session.userId = user.id;
+    await new Promise((resolve, reject) => {
+      req.session.save(error => error ? reject(error) : resolve());
+    });
     res.json({ id: user.id, username: user.username, role: user.role, order_taker_id: user.order_taker_id });
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    console.error('Login failed:', error);
+    res.status(500).json({ error: 'Unable to sign in' });
   }
+});
+app.post('/api/logout', (req, res, next) => {
+  req.session.destroy(error => {
+    if (error) return next(error);
+    res.clearCookie('shop-ledger.sid', {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER)
+    });
+    res.json({ ok: true });
+  });
+});
+app.post('/api/orders', async (req, res) => {
+  try {
+    requireFields(req.body, ['customer_name', 'customer_phone', 'items']);
+    if (!Array.isArray(req.body.items) || !req.body.items.length) throw new Error('Order items are required');
+    const no = await nextNumber('REQ', 'REQUEST');
+    const id = uuid();
+    await db.prepare(`INSERT INTO orders(id,no,status,customer_name,customer_phone,customer_address,agent_id,agent_name,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?)`).run(id, no, 'pending', req.body.customer_name, req.body.customer_phone,
+      req.body.customer_address || null, req.body.agent_id || null, req.body.agent_name || null, Date.now());
+    const itemStmt = db.prepare('INSERT INTO order_items(id,order_id,product_id,name,unit,qty,price) VALUES (?,?,?,?,?,?,?)');
+    for (const item of req.body.items) {
+      const product = await db.prepare('SELECT * FROM products WHERE id=? AND removed=0').get(item.product_id);
+      if (!product) throw new Error(`Product not found: ${item.product_id}`);
+      await itemStmt.run(uuid(), id, product.id, product.name, product.unit,
+        roundQty(item.qty, product.unit), integerMoney(item.price ?? product.sell_price));
+    }
+    res.status(201).json(await db.prepare('SELECT * FROM orders WHERE id=?').get(id));
+  } catch (error) { res.status(400).json({ error: error.message }); }
+});
+
+app.use('/api', requireAuth);
+app.get('/api/session', (req, res) => res.json(req.authUser));
+app.post('/api/password', async (req, res) => {
+  try {
+    requireFields(req.body, ['current_password', 'new_password']);
+    const currentUser = await db.prepare('SELECT password_hash FROM users WHERE id = ?').get(req.authUser.id);
+    if (!verifyPassword(String(req.body.current_password), currentUser.password_hash)) {
+      return res.status(400).json({ error: 'Current password is incorrect' });
+    }
+    const newPassword = String(req.body.new_password);
+    if (newPassword.length < 4) throw new Error('Password must be at least 4 characters');
+    await db.prepare('UPDATE users SET password_hash = ? WHERE id = ?')
+      .run(hashPassword(newPassword), req.authUser.id);
+    res.json({ ok: true });
+  } catch (error) { res.status(400).json({ error: error.message }); }
 });
 
 app.get('/api/products', async (req, res) => {
@@ -191,25 +315,6 @@ app.get('/api/orders', async (req, res) => {
   res.json(await Promise.all(orders.map(async o => ({
     ...o, items: await db.prepare('SELECT * FROM order_items WHERE order_id = ?').all(o.id)
   }))));
-});
-app.post('/api/orders', async (req, res) => {
-  try {
-    requireFields(req.body, ['customer_name', 'customer_phone', 'items']);
-    if (!Array.isArray(req.body.items) || !req.body.items.length) throw new Error('Order items are required');
-    const no = await nextNumber('REQ', 'REQUEST');
-    const id = uuid();
-    await db.prepare(`INSERT INTO orders(id,no,status,customer_name,customer_phone,customer_address,agent_id,agent_name,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?)`).run(id, no, 'pending', req.body.customer_name, req.body.customer_phone,
-      req.body.customer_address || null, req.body.agent_id || null, req.body.agent_name || null, Date.now());
-    const itemStmt = db.prepare('INSERT INTO order_items(id,order_id,product_id,name,unit,qty,price) VALUES (?,?,?,?,?,?,?)');
-    for (const item of req.body.items) {
-      const product = await db.prepare('SELECT * FROM products WHERE id=? AND removed=0').get(item.product_id);
-      if (!product) throw new Error(`Product not found: ${item.product_id}`);
-      await itemStmt.run(uuid(), id, product.id, product.name, product.unit,
-        roundQty(item.qty, product.unit), integerMoney(item.price ?? product.sell_price));
-    }
-    res.status(201).json(await db.prepare('SELECT * FROM orders WHERE id=?').get(id));
-  } catch (error) { res.status(400).json({ error: error.message }); }
 });
 app.post('/api/orders/:id/confirm', async (req, res) => {
   const tx = async database => {
@@ -352,11 +457,15 @@ app.get('/api/state', async (req, res) => {
     seq:sales.length,seqB:buys.length,seqP:pays.length});
 });
 
-app.use(express.static(__dirname));
+app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+app.get('/index.html', (req, res) => res.sendFile(path.join(__dirname, 'index.html')));
+app.get('/styles.css', (req, res) => res.sendFile(path.join(__dirname, 'styles.css')));
+app.get('/script.js', (req, res) => res.sendFile(path.join(__dirname, 'script.js')));
 
 async function start() {
   await initializeDatabase();
   await initializeAdmin();
+  await initializeSessions();
   app.listen(Number(process.env.PORT || 3000), () => {
     console.log(`Shop Ledger running at http://localhost:${process.env.PORT || 3000}`);
   });
