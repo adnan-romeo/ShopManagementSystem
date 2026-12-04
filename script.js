@@ -821,11 +821,6 @@ async function initApp() {
       renderFieldLogin();
     }
   } else {
-    if (window.shopLedgerDesktop) {
-      try { await api('/api/logout', { method: 'POST' }) } catch (error) { toast(error.message) }
-      showLock();
-      return;
-    }
     try {
       AUTH_USER = await api('/api/session');
       await load();
