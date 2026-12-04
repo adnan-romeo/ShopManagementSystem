@@ -20,3 +20,5 @@ The Electron desktop app opens the deployed Shop Ledger site at `https://shopman
 3. Use `npm run desktop:dist` on Windows to build the installer in `dist`.
 
 When closing, choose **Download backup & exit** to create the same password-encrypted backup as the web app, save it to a chosen location, and exit. If the backup is canceled or cannot be saved, the app stays open. **Exit without backup** remains available.
+
+Use **Refresh app** in the sidebar, **F5**, or **Ctrl+R** (**Cmd+R** on macOS) to reload the desktop app while bypassing the cached site content.

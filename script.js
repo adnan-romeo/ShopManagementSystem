@@ -572,6 +572,7 @@ document.addEventListener('click', e => {
   if (b.dataset.fadd) { const p = CAT.items.find(x => x.id === b.dataset.fadd), c = fcart.find(x => x.pid === p.id); if (p.stock < (c ? c.qty : 0) + 1) return toast('Not enough stock'); c ? c.qty = r3(c.qty + 1) : fcart.push({ pid: p.id, name: p.name, unit: p.unit, qty: 1, price: p.price }); return renderField() }
   if (b.dataset.frm) { fcart.splice(+b.dataset.frm, 1); return renderField() }
   const a = b.dataset.act; if (!a) return;
+  if (a === 'refresh') return window.shopLedgerDesktop.refresh();
   if (a === 'checkout') {
     const sub = cart.reduce((x, c) => x + Math.round(c.qty * c.price), 0), d = Math.min(P($('#disc').value), sub), pay = $('#pay').value;
     const customer = { n: $('#cn').value.trim(), p: $('#cp').value.trim(), a: $('#ca').value.trim() };
@@ -699,6 +700,7 @@ async function initApp() {
 initApp();
 document.head.insertAdjacentHTML('beforeend', '<style>' + INVCSS + '</style>');
 if (window.shopLedgerDesktop) {
+  $('#refresh-app').hidden = false;
   window.shopLedgerDesktop.onBackupBeforeExit(() => {
     desktopExitPending = true;
     showBackupPassword();

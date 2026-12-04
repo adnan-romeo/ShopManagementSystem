@@ -1,6 +1,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('shopLedgerDesktop', {
+  refresh() {
+    ipcRenderer.send('desktop:refresh');
+  },
   onBackupBeforeExit(callback) {
     if (typeof callback !== 'function') return;
     ipcRenderer.on('desktop:backup-before-exit', callback);

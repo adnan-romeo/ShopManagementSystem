@@ -59,6 +59,14 @@ function createWindow() {
   });
   mainWindow.webContents.on('did-start-loading', () => { rendererReady = false });
   mainWindow.webContents.on('render-process-gone', () => { rendererReady = false });
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    const isRefreshShortcut = input.key === 'F5' ||
+      ((input.control || input.meta) && input.key.toLowerCase() === 'r');
+    if (input.type === 'keyDown' && isRefreshShortcut) {
+      event.preventDefault();
+      mainWindow.webContents.reloadIgnoringCache();
+    }
+  });
   mainWindow.once('ready-to-show', () => mainWindow.show());
 
   mainWindow.on('close', event => {
@@ -95,6 +103,11 @@ function createWindow() {
 
   mainWindow.loadURL(cloudUrl);
 }
+
+ipcMain.on('desktop:refresh', event => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) return;
+  mainWindow.webContents.reloadIgnoringCache();
+});
 
 ipcMain.on('desktop:renderer-ready', event => {
   if (!mainWindow || event.sender !== mainWindow.webContents) return;
