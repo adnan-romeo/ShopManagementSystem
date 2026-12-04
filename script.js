@@ -9,6 +9,7 @@ const FIELD = location.hash === '#field', KEY = 'shop-ledger-v6', UNITS = ['kg',
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const step = u => DEC.includes(u) ? '0.01' : '1';
 let S, cart = [], tab = 'sell', q = '', qi = '', acct = 'rec', ah = 'out', dk = 'sale', xmode = 'day', qa = '', lang = 'en', otm = 'rev', cu = { p: '', n: '', a: '' }, DB = null, DL = null, mode = 'day', now = ymd(Date.now()), rp = { day: now, month: now.slice(0, 7), year: now.slice(0, 4) }, backupFile = null, reqDate = '', salesDate = '', desktopExitPending = false;
+let fieldManagers = [], managerHistoryFor = '', managerHistory = null, managerLoading = false, managerError = '';
 
 function mv(pid, qty, type, ref, ts) { S.moves.push({ id: uid(), pid, qty, type, ref, ts: ts || Date.now() }) }
 function emptyState() { return { products: [], moves: [], sales: [], exps: [], buys: [], pays: [], orders: [], seq: 0, seqB: 0, seqP: 0 } }
@@ -17,7 +18,10 @@ async function api(path, options = {}) {
   const response = await fetch(path, { headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', ...options });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (response.status === 401 && path !== '/api/login' && !FIELD) showLock();
+    if (response.status === 401 && path !== '/api/login' && path !== '/api/field/login') {
+      if (FIELD) { FIELD_USER = null; CAT = null; FIELD_ORDERS = []; renderFieldLogin(data.error) }
+      else showLock();
+    }
     throw new Error(data.error || 'Request failed');
   }
   return data;
@@ -46,7 +50,7 @@ function resultToast(m, success) {
   toast.h = setTimeout(() => { t.style.display = 'none'; t.className = '' }, 2000);
 }
 const validPhone = value => /^\d{11}$/.test(value);
-const TABS = { sell: 'Sell', req: 'Sell requests', inv: 'Invoices', stock: 'Stock', acct: 'Accounts', exp: 'Expenses', rep: 'Reports' };
+const TABS = { sell: 'Sell', req: 'Sell requests', inv: 'Invoices', stock: 'Stock', acct: 'Accounts', exp: 'Expenses', rep: 'Reports', fm: 'Field Managers' };
 const unitOpts = u => UNITS.map(x => `<option ${x === u ? 'selected' : ''}>${x}</option>`).join('');
 
 function viewSell() {
@@ -198,6 +202,20 @@ try { lang = localStorage.getItem('sl-lang') || 'en' } catch (e) { }
 /* Bangla */
 const BN = {}; `Sell|বিক্রি
 Sell requests|বিক্রয় অনুরোধ
+Field Managers|ফিল্ড ম্যানেজার
+Field Manager Sign In|ফিল্ড ম্যানেজার সাইন ইন
+Add a field manager|ফিল্ড ম্যানেজার যোগ করুন
+Manager ID|ম্যানেজার আইডি
+Password (8–128 characters)|পাসওয়ার্ড (৮–১২৮ অক্ষর)
+Manager accounts|ম্যানেজার অ্যাকাউন্ট
+Active|সক্রিয়
+Inactive|নিষ্ক্রিয়
+Deactivate|নিষ্ক্রিয় করুন
+Activate|সক্রিয় করুন
+Order history|অর্ডার ইতিহাস
+My order history|আমার অর্ডার ইতিহাস
+Refresh history|ইতিহাস রিফ্রেশ
+Sign out|সাইন আউট
 Invoices|ইনভয়েস
 Stock|স্টক
 Accounts|হিসাব
@@ -436,7 +454,7 @@ const bus = {
   status(o) { const l = lsGet('sl-orders', []), i = l.findIndex(x => x.id === o.id); if (i >= 0) l[i] = { ...l[i], status: o.status, saleNo: o.saleNo }; else l.push(o); lsSet('sl-orders', l); if (DB) DB.doc('orders/' + o.id).set(JSON.parse(JSON.stringify(o))).catch(() => { }) }
 };
 function onOrders(list) {
-  if (FIELD) { list.forEach(o => FO[o.id] = o); renderField(); return }
+  if (FIELD) { FIELD_ORDERS = list; renderField(); return }
   let n = 0; list.forEach(o => { if (!S.orders.some(x => x.id === o.id)) { S.orders.push(o); n++ } }); if (n) { save(); if (tab === 'req') render(); else { $('#nav').innerHTML && render() } if (!LOCKED) toast(n + ' new sell request' + (n > 1 ? 's' : '')) }
 }
 function reqLines(o) { return o.items.map(i => { const p = prod(i.pid), price = p && !p.gone ? p.sell : i.price; return { pid: i.pid, name: i.name, unit: i.unit, qty: i.qty, price, cost: p ? p.cost : 0, line: Math.round(i.qty * price), ok: !!p && !p.gone && stock(i.pid) >= i.qty } }) }
@@ -453,14 +471,61 @@ function viewReq() {
   <div class="tot" style="font-size:20px"><span>Total</span><span>${TK(tot)}</span></div>${o.status === 'pending' ? `<button class="btn" data-act="reqok" data-id="${o.id}">Confirm sale</button> <button class="btn g" data-act="reqno" data-id="${o.id}">Reject</button>` : (o.saleNo ? `<span class="st">${o.saleNo}</span>` : '')}</div>`
   }).join('') : '<div class="card"><p class="st">No requests yet.</p></div>'}`
 }
+function viewFieldManagers() {
+  const rows = fieldManagers.map(manager => `<tr><td>${esc(manager.manager_id)}</td><td>${esc(manager.name || '')}</td><td><span class="tag ${manager.active ? 'ok' : 'bd'}">${manager.active ? 'Active' : 'Inactive'}</span></td><td class="n">${manager.order_count}</td><td class="n">${manager.pending_count}</td><td>${manager.last_order ? new Date(manager.last_order).toLocaleString() : '—'}</td><td><button class="btn g" data-act="field-history" data-id="${manager.id}">History</button> <button class="btn g" data-act="field-manager-toggle" data-id="${manager.id}" data-active="${!manager.active}">${manager.active ? 'Deactivate' : 'Activate'}</button></td></tr>`).join('');
+  const selected = fieldManagers.find(manager => manager.id === managerHistoryFor);
+  const history = managerHistory === null ? '<p class="st">Loading order history…</p>' : managerHistory.length ? `<table><tr><th>Date</th><th>Request</th><th>Retailer</th><th>Items</th><th class="n">Total</th><th>Status</th></tr>${managerHistory.map(order => `<tr><td>${new Date(order.ts).toLocaleString()}</td><td>${esc(order.no)}</td><td>${esc(order.cust.n)} · ${esc(order.cust.p)}</td><td>${esc(order.items.map(item => `${item.qty} ${item.unit} ${item.name}`).join(', '))}</td><td class="n">${TK(order.total)}</td><td><span class="tag ${order.status === 'pending' ? 'wr' : order.status === 'confirmed' ? 'ok' : 'bd'}">${{ pending: 'Pending', confirmed: 'Confirmed', rejected: 'Rejected' }[order.status]}</span>${order.saleNo ? `<div class="st">${esc(order.saleNo)}</div>` : ''}</td></tr>`).join('')}</table>` : '<p class="st">No order history for this manager yet.</p>';
+  return `<h1>Field Managers</h1><p class="sub">Create manager sign-ins and review their request history and account status.</p>
+  <div class="card"><h2>Add a field manager</h2><div class="f"><div><label for="fmid">Manager ID</label><input id="fmid" maxlength="40" autocomplete="off"></div><div><label for="fmname">Name</label><input id="fmname" maxlength="100" autocomplete="name"></div><div><label for="fmpw">Password (8–128 characters)</label><input id="fmpw" type="password" minlength="8" maxlength="128" autocomplete="new-password"></div><button class="btn" data-act="field-manager-add">Add manager</button></div><p class="st" id="fm-error">${esc(managerError)}</p></div>
+  <div class="card wrap"><h2>Manager accounts</h2>${managerLoading ? '<p class="st">Loading field managers…</p>' : fieldManagers.length ? `<table><tr><th>ID</th><th>Name</th><th>Status</th><th class="n">Requests</th><th class="n">Pending</th><th>Last request</th><th></th></tr>${rows}</table>` : '<p class="st">No field managers have been added.</p>'}</div>
+  ${selected ? `<div class="card wrap"><div class="rt"><h2 style="margin:0">${esc(selected.name || selected.manager_id)} · Order history</h2><button class="btn g" data-act="field-history-close">Close</button></div>${history}</div>` : ''}`;
+}
+async function loadFieldManagers() {
+  managerLoading = true;
+  managerError = '';
+  render();
+  try {
+    fieldManagers = await api('/api/field-managers');
+  } catch (error) {
+    managerError = error.message;
+  } finally {
+    managerLoading = false;
+    if (tab === 'fm') render();
+  }
+}
 /* field (order taker) app: open this page with #field */
-let fcart = [], fc = { n: '', p: '', a: '', g: lsGet('sl-agent', ''), i: lsGet('sl-agentid', '') }, fqs = '', CAT = null, FO = {};
+let fcart = [], fc = { n: '', p: '', a: '' }, fqs = '', CAT = null, FIELD_USER = null, FIELD_ORDERS = [];
+function renderFieldLogin(error = '') {
+  $('#nav').innerHTML = '';
+  $('#app').innerHTML = `<div class="card" style="width:100%;max-width:400px;margin:40px auto"><h1 style="font-size:22px">Field Manager Sign In</h1><p class="sub">Sign in with the ID and password provided by the admin.</p><label for="fli">Manager ID</label><input id="fli" autocomplete="username"><label for="flp" style="margin-top:10px">Password</label><input id="flp" type="password" autocomplete="current-password"><p class="st neg" id="fl-error" style="min-height:22px">${esc(error)}</p><button class="btn" style="width:100%" data-act="field-login">Sign in</button></div>`;
+  applyLang($('#app'));
+  setTimeout(() => { const input = $('#fli'); if (input) input.focus() }, 0);
+}
+async function openFieldApp(user) {
+  FIELD_USER = user;
+  const catalog = await api('/api/catalog');
+  S = catalog;
+  CAT = { ts: Date.now(), items: S.products.map(p => ({ ...p, price: p.sell, stock: stock(p.id), name: p.name, bn: p.bn || '' })) };
+  FIELD_ORDERS = await api('/api/field/orders');
+  renderField();
+}
+async function doFieldLogin() {
+  const username = $('#fli').value.trim().toUpperCase(), password = $('#flp').value;
+  try {
+    const user = await api('/api/field/login', { method: 'POST', body: JSON.stringify({ username, password }) });
+    await openFieldApp(user);
+  } catch (e) {
+    FIELD_USER = null;
+    renderFieldLogin(e.message);
+  }
+}
 function renderField() {
-  const items = CAT ? srch(CAT.items, fqs) : [], mine = lsGet('sl-mine', []), tot = fcart.reduce((a, c) => a + Math.round(c.qty * c.price), 0), fn = p => lang === 'bn' && p.bn ? p.bn : p.name, my = mine.map(id => FO[id]).filter(Boolean).sort((a, b) => b.ts - a.ts);
-  $('#app').innerHTML = `<h1>Order request</h1><p class="sub">Choose items for the retailer and send the request to the dealership.</p>` + (!CAT ? `<div class="card"><p class="st">The stock list is not available yet. Open the main app once, and check that you are signed in.</p></div>` : `<div class="grid"><div class="card"><input id="fq" placeholder="Search items…" value="${esc(fqs)}"><div style="margin-top:12px">${items.map(p => `<button class="pick" data-fadd="${p.id}"><span>${esc(fn(p))}<small>${TK(p.price)} per ${p.unit}</small></span><span class="tag ${p.stock > 0 ? 'ok' : 'bd'}">${p.stock} ${p.unit} left</span></button>`).join('')}</div></div>
-  <div class="card"><h2>Retailer</h2><div class="f"><div><label>Shop / retailer name</label><input id="fn" value="${esc(fc.n)}"></div><div><label>Phone number</label><input id="fp" type="tel" inputmode="numeric" pattern="[0-9]{11}" minlength="11" maxlength="11" value="${esc(fc.p)}" placeholder="01XXXXXXXXX" title="Enter exactly 11 digits"></div><div style="grid-column:1/-1"><label>Address (optional)</label><input id="fa" value="${esc(fc.a)}"></div><div><label>Order taker ID</label><input id="fi" value="${esc(fc.i)}" placeholder="e.g. OT-101"></div><div><label>Your name (order taker)</label><input id="fg" value="${esc(fc.g)}"></div></div>
+  if (!FIELD_USER) return renderFieldLogin();
+  const items = CAT ? srch(CAT.items, fqs) : [], tot = fcart.reduce((a, c) => a + Math.round(c.qty * c.price), 0), fn = p => lang === 'bn' && p.bn ? p.bn : p.name, my = FIELD_ORDERS;
+  $('#app').innerHTML = `<div class="rt" style="justify-content:space-between"><div><h1>Order request</h1><p class="sub">Signed in as ${esc(FIELD_USER.display_name || FIELD_USER.order_taker_id)} (${esc(FIELD_USER.order_taker_id)})</p></div><button class="btn g" data-act="field-logout">Sign out</button></div><p class="sub">Choose items for the retailer and send the request to the dealership.</p>` + (!CAT ? `<div class="card"><p class="st">The stock list is not available yet. Refresh to try again.</p></div>` : `<div class="grid"><div class="card"><input id="fq" placeholder="Search items…" value="${esc(fqs)}"><div style="margin-top:12px">${items.map(p => `<button class="pick" data-fadd="${p.id}"><span>${esc(fn(p))}<small>${TK(p.price)} per ${p.unit}</small></span><span class="tag ${p.stock > 0 ? 'ok' : 'bd'}">${p.stock} ${p.unit} left</span></button>`).join('')}</div></div>
+  <div class="card"><h2>Retailer</h2><div class="f"><div><label>Shop / retailer name</label><input id="fn" value="${esc(fc.n)}"></div><div><label>Phone number</label><input id="fp" type="tel" inputmode="numeric" pattern="[0-9]{11}" minlength="11" maxlength="11" value="${esc(fc.p)}" placeholder="01XXXXXXXXX" title="Enter exactly 11 digits"></div><div style="grid-column:1/-1"><label>Address (optional)</label><input id="fa" value="${esc(fc.a)}"></div></div>
   <h2 style="margin:20px 0 10px">Request</h2>${fcart.length ? `<table>${fcart.map((c, i) => `<tr><td>${esc(c.name)}</td><td><input class="q" type="number" min="0" step="${step(c.unit)}" value="${c.qty}" data-fqty="${i}"></td><td class="n">${TK(Math.round(c.qty * c.price))}</td><td><button class="btn g" data-frm="${i}" aria-label="Remove">✕</button></td></tr>`).join('')}</table>` : '<p class="st">Pick items on the left.</p>'}<div class="tot"><span>Total</span><span>${TK(tot)}</span></div><button class="btn" style="width:100%" data-act="fsend" ${fcart.length ? '' : 'disabled'}>Send request</button></div></div>`) +
-    `<div class="card wrap"><h2>My requests</h2>${my.length ? `<table>${my.map(o => `<tr><td>${o.no}</td><td>${new Date(o.ts).toLocaleString()}</td><td>${esc(o.cust.n)}</td><td class="n">${TK(o.items.reduce((a, i) => a + Math.round(i.qty * i.price), 0))}</td><td><span class="tag ${o.status === 'pending' ? 'wr' : o.status === 'confirmed' ? 'ok' : 'bd'}">${{ pending: 'Pending', confirmed: 'Confirmed', rejected: 'Rejected' }[o.status]}</span></td></tr>`).join('')}</table>` : '<p class="st">Nothing sent yet.</p>'}</div>`;
+    `<div class="card wrap"><div class="rt"><h2 style="margin:0">My order history</h2><button class="btn g" data-act="field-history-refresh">Refresh history</button></div>${my.length ? `<table><tr><th>Request</th><th>Date</th><th>Retailer</th><th>Items</th><th class="n">Total</th><th>Status</th></tr>${my.map(o => `<tr><td>${esc(o.no)}</td><td>${new Date(o.ts).toLocaleString()}</td><td>${esc(o.cust.n)}</td><td>${esc(o.items.map(item => `${item.qty} ${item.unit} ${item.name}`).join(', '))}</td><td class="n">${TK(o.items.reduce((a, i) => a + Math.round(i.qty * i.price), 0))}</td><td><span class="tag ${o.status === 'pending' ? 'wr' : o.status === 'confirmed' ? 'ok' : 'bd'}">${{ pending: 'Pending', confirmed: 'Confirmed', rejected: 'Rejected' }[o.status]}</span>${o.saleNo ? `<div class="st">${esc(o.saleNo)}</div>` : ''}</td></tr>`).join('')}</table>` : '<p class="st">No requests sent yet.</p>'}</div>`;
   if (fqs) { const i = $('#fq'); if (i) { i.focus(); i.setSelectionRange(fqs.length, fqs.length) } } applyLang($('#app'))
 }
 
@@ -551,17 +616,22 @@ async function doChpw() {
   catch (error) { if (e) e.textContent = error.message }
 }
 ['click', 'keydown', 'pointerdown'].forEach(v => document.addEventListener(v, bump));
-document.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.target.id === 'lu' || e.target.id === 'pw1')) doUnlock() });
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Enter') return;
+  if (e.target.id === 'lu' || e.target.id === 'pw1') doUnlock();
+  if (e.target.id === 'fli' || e.target.id === 'flp') doFieldLogin();
+});
 function render() {
   if (FIELD) return renderField(); if (LOCKED) return;
-  $('#nav').innerHTML = Object.entries(TABS).map(([k, v]) => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}">${v}${k === 'req' && pendN() ? `<b class="bdg">${pendN()}</b>` : ''}</button>`).join('');
-  $('#app').innerHTML = { sell: viewSell, req: viewReq, inv: viewInv, acct: viewAcct, stock: viewStock, exp: viewExp, rep: viewRep }[tab]();
+  if (tab === 'fm' && AUTH_USER.role !== 'admin') tab = 'sell';
+  $('#nav').innerHTML = Object.entries(TABS).filter(([k]) => k !== 'fm' || AUTH_USER.role === 'admin').map(([k, v]) => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}">${v}${k === 'req' && pendN() ? `<b class="bdg">${pendN()}</b>` : ''}</button>`).join('');
+  $('#app').innerHTML = { sell: viewSell, req: viewReq, inv: viewInv, acct: viewAcct, stock: viewStock, exp: viewExp, rep: viewRep, fm: viewFieldManagers }[tab]();
   const fq = tab === 'sell' ? ['#q', q] : tab === 'inv' ? ['#qi', qi] : tab === 'acct' ? ['#qa', qa] : null; if (fq && fq[1]) { const i = $(fq[0]); i.focus(); i.setSelectionRange(fq[1].length, fq[1].length) } applyLang($('#app')); applyLang($('#nav'))
 }
 
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
-  if (b.dataset.tab) { tab = b.dataset.tab; return render() }
+  if (b.dataset.tab) { tab = b.dataset.tab; render(); if (tab === 'fm') loadFieldManagers(); return }
   if (b.dataset.mode) { mode = b.dataset.mode; return render() }
   if (b.dataset.add) {
     const p = prod(b.dataset.add), c = cart.find(x => x.pid === p.id);
@@ -583,6 +653,48 @@ document.addEventListener('click', e => {
   if (b.dataset.frm) { fcart.splice(+b.dataset.frm, 1); return renderField() }
   const a = b.dataset.act; if (!a) return;
   if (a === 'refresh') return window.shopLedgerDesktop.refresh();
+  if (a === 'field-login') return doFieldLogin();
+  if (a === 'field-logout') {
+    (async () => {
+      try { await api('/api/field/logout', { method: 'POST' }); FIELD_USER = null; CAT = null; FIELD_ORDERS = []; fcart = []; renderFieldLogin() }
+      catch (error) { toast(error.message) }
+    })();
+    return;
+  }
+  if (a === 'field-manager-add') {
+    const body = { id: $('#fmid').value.trim(), name: $('#fmname').value.trim(), password: $('#fmpw').value };
+    if (!body.id || !body.name || !body.password) { managerError = 'Enter a manager ID, name, and password'; return render() }
+    api('/api/field-managers', { method: 'POST', body: JSON.stringify(body) }).then(async () => {
+      managerError = '';
+      await loadFieldManagers();
+      resultToast('Field manager added', true);
+    }).catch(error => { managerError = error.message; render(); resultToast(error.message, false) });
+    return;
+  }
+  if (a === 'field-manager-toggle') {
+    api('/api/field-managers/' + encodeURIComponent(b.dataset.id) + '/status', {
+      method: 'POST', body: JSON.stringify({ active: b.dataset.active === 'true' })
+    }).then(async () => {
+      await loadFieldManagers();
+      resultToast('Field manager status updated', true);
+    }).catch(error => resultToast(error.message, false));
+    return;
+  }
+  if (a === 'field-history') {
+    managerHistoryFor = b.dataset.id;
+    managerHistory = null;
+    render();
+    api('/api/field-managers/' + encodeURIComponent(managerHistoryFor) + '/orders')
+      .then(orders => { managerHistory = orders; if (tab === 'fm') render() })
+      .catch(error => { managerHistory = []; resultToast(error.message, false); if (tab === 'fm') render() });
+    return;
+  }
+  if (a === 'field-history-close') { managerHistoryFor = ''; managerHistory = null; return render() }
+  if (a === 'field-history-refresh') {
+    api('/api/field/orders').then(orders => { FIELD_ORDERS = orders; renderField(); toast('Order history refreshed') })
+      .catch(error => resultToast(error.message, false));
+    return;
+  }
   if (a === 'checkout') {
     const sub = cart.reduce((x, c) => x + Math.round(c.qty * c.price), 0), d = Math.min(P($('#disc').value), sub), pay = $('#pay').value;
     const customer = { n: $('#cn').value.trim(), p: $('#cp').value.trim(), a: $('#ca').value.trim() };
@@ -620,12 +732,14 @@ document.addEventListener('click', e => {
     })
   }
   if (a === 'fsend') {
-    if (!fc.i.trim()) return resultToast('Enter your order taker ID', false); if (!fc.n.trim() || !fc.p.trim()) return resultToast('Enter the retailer name and phone', false);
+    if (!fc.n.trim() || !fc.p.trim()) return resultToast('Enter the retailer name and phone', false);
     if (!validPhone(fc.p.trim())) return resultToast('Phone number must be exactly 11 digits', false);
     holdConfirm('Confirm sending request', sumT([['Retailer', esc(fc.n)], ['Items', fcart.length], ['Total', TK(fcart.reduce((x, c) => x + Math.round(c.qty * c.price), 0))]]), 'Hold to send', async () => {
       try {
-        await api('/api/orders', { method: 'POST', body: JSON.stringify({ customer_name: fc.n.trim(), customer_phone: fc.p.trim(), customer_address: fc.a.trim(), agent_id: fc.i.trim().toUpperCase(), agent_name: fc.g.trim(), items: fcart.map(c => ({ product_id: c.pid, qty: c.qty, price: c.price })) }) });
-        await refreshState(); lsSet('sl-agent', fc.g); lsSet('sl-agentid', fc.i); fcart = []; fc.n = fc.p = fc.a = ''; renderField(); resultToast('Request sent', true);
+        await api('/api/field/orders', { method: 'POST', body: JSON.stringify({ customer_name: fc.n.trim(), customer_phone: fc.p.trim(), customer_address: fc.a.trim(), items: fcart.map(c => ({ product_id: c.pid, qty: c.qty, price: c.price })) }) });
+        fcart = []; fc.n = fc.p = fc.a = ''; resultToast('Request sent', true);
+        try { FIELD_ORDERS = await api('/api/field/orders'); renderField() }
+        catch (error) { resultToast('Request sent, but history could not be refreshed: ' + error.message, false) }
       } catch (e) { resultToast(e.message, false) }
     })
   }
@@ -669,7 +783,7 @@ document.addEventListener('input', e => {
   if (e.target.id === 'q') { q = e.target.value; render() }
   if (e.target.id === 'qa') { qa = e.target.value; render() }
   if (e.target.id === 'fq') { fqs = e.target.value; renderField() }
-  if (e.target.id === 'fn') fc.n = e.target.value; if (e.target.id === 'fp') fc.p = e.target.value; if (e.target.id === 'fa') fc.a = e.target.value; if (e.target.id === 'fg') fc.g = e.target.value; if (e.target.id === 'fi') fc.i = e.target.value;
+  if (e.target.id === 'fn') fc.n = e.target.value; if (e.target.id === 'fp') fc.p = e.target.value; if (e.target.id === 'fa') fc.a = e.target.value;
   if (e.target.id === 'qi') { qi = e.target.value; render() }
   if (e.target.id === 'cp') cu.p = e.target.value; if (e.target.id === 'cn') cu.n = e.target.value; if (e.target.id === 'ca') cu.a = e.target.value;
   if (e.target.id === 'disc' || e.target.id === 'rcv') sumUp(); if (false) { const sub = cart.reduce((x, c) => x + Math.round(c.qty * c.price), 0); $('#total').textContent = TK(sub - Math.min(P(e.target.value), sub)) }
@@ -698,9 +812,14 @@ async function initApp() {
   try { localStorage.removeItem('sl-pw') } catch (e) { }
   if (FIELD) {
     document.body.classList.add('field');
-    await refreshState();
-    CAT = { ts: Date.now(), items: S.products.map(p => ({ ...p, price: p.sell, stock: stock(p.id), name: p.name, bn: p.bn || '' })) };
-    renderField();
+    try {
+      const user = await api('/api/field/session');
+      await openFieldApp(user);
+    } catch (error) {
+      FIELD_USER = null;
+      CAT = null;
+      renderFieldLogin();
+    }
   } else {
     if (window.shopLedgerDesktop) {
       try { await api('/api/logout', { method: 'POST' }) } catch (error) { toast(error.message) }
@@ -728,6 +847,5 @@ if (window.shopLedgerDesktop) {
 (async () => {
   try { DB = await window.claude.use('db') } catch (e) { } try { DL = await window.claude.use('downloads') } catch (e) { }
   $('#sy').innerHTML = '<b>●</b> Saved to database<br>Server: ' + (await fetch('/api/health').then(r => r.ok).catch(() => false) ? 'connected' : 'not connected');
-  if (FIELD) { renderField() }
-  else { pubCat() }
+  if (!FIELD) pubCat()
 })();

@@ -4,9 +4,11 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL CHECK(role IN ('admin','manager','order_taker')),
   order_taker_id TEXT UNIQUE,
+  display_name TEXT,
   removed INTEGER NOT NULL DEFAULT 0,
   created_at BIGINT NOT NULL
 );
+ALTER TABLE users ADD COLUMN IF NOT EXISTS display_name TEXT;
 CREATE TABLE IF NOT EXISTS products (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -113,6 +115,7 @@ CREATE TABLE IF NOT EXISTS orders (
   sale_no TEXT,
   created_at BIGINT NOT NULL
 );
+CREATE INDEX IF NOT EXISTS orders_agent_created_idx ON orders(agent_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS order_items (
   id TEXT PRIMARY KEY,
   order_id TEXT NOT NULL REFERENCES orders(id),

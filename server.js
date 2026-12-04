@@ -9,12 +9,14 @@ const { db, initializeDatabase, pool } = require('./db');
 
 const app = express();
 let sessionMiddleware;
+let fieldSessionMiddleware;
 
 app.set('trust proxy', 1);
 app.use(express.json({ limit: '50mb' }));
 app.use((req, res, next) => {
-  if (!sessionMiddleware) return res.status(503).json({ error: 'Session service is starting' });
-  sessionMiddleware(req, res, next);
+  const middleware = req.path.startsWith('/api/field/') ? fieldSessionMiddleware : sessionMiddleware;
+  if (!middleware) return res.status(503).json({ error: 'Session service is starting' });
+  middleware(req, res, next);
 });
 
 function uuid() { return crypto.randomUUID(); }
@@ -118,8 +120,8 @@ async function initializeSessions() {
     ON CONFLICT(key) DO UPDATE SET value = app_settings.value
     RETURNING value`).get('session_secret', generatedSecret);
   const store = new PgSessionStore({ pool, tableName: 'app_sessions' });
-  sessionMiddleware = session({
-    name: 'shop-ledger.sid',
+  const createSession = name => session({
+    name,
     store,
     secret: process.env.SESSION_SECRET || setting.value,
     resave: false,
@@ -131,11 +133,13 @@ async function initializeSessions() {
       maxAge: 12 * 60 * 60 * 1000
     }
   });
+  sessionMiddleware = createSession('shop-ledger.sid');
+  fieldSessionMiddleware = createSession('shop-ledger.field.sid');
 }
 async function requireAuth(req, res, next) {
   try {
     if (!req.session.userId) return res.status(401).json({ error: 'Please sign in' });
-    const user = await db.prepare('SELECT id, username, role, order_taker_id FROM users WHERE id = ? AND removed = 0')
+    const user = await db.prepare('SELECT id, username, role, order_taker_id, display_name FROM users WHERE id = ? AND removed = 0')
       .get(req.session.userId);
     if (!user) return res.status(401).json({ error: 'Please sign in again' });
     req.authUser = user;
@@ -143,6 +147,12 @@ async function requireAuth(req, res, next) {
   } catch (error) {
     next(error);
   }
+}
+function requireRole(role) {
+  return (req, res, next) => {
+    if (req.authUser.role !== role) return res.status(403).json({ error: 'You do not have permission to do this' });
+    next();
+  };
 }
 
 app.get('/api/health', (req, res) => res.json({ ok: true }));
@@ -161,7 +171,7 @@ app.post('/api/login', async (req, res) => {
   try {
     const username = String(req.body.username || '').trim();
     const password = String(req.body.password || '');
-    const user = await db.prepare('SELECT * FROM users WHERE username = ? AND removed = 0').get(username);
+    const user = await db.prepare(`SELECT * FROM users WHERE username = ? AND role IN ('admin','manager') AND removed = 0`).get(username);
     if (!user || !verifyPassword(password, user.password_hash)) {
       return res.status(401).json({ error: 'Invalid username or password' });
     }
@@ -172,7 +182,7 @@ app.post('/api/login', async (req, res) => {
     await new Promise((resolve, reject) => {
       req.session.save(error => error ? reject(error) : resolve());
     });
-    res.json({ id: user.id, username: user.username, role: user.role, order_taker_id: user.order_taker_id });
+    res.json({ id: user.id, username: user.username, role: user.role, order_taker_id: user.order_taker_id, display_name: user.display_name });
   } catch (error) {
     console.error('Login failed:', error);
     res.status(500).json({ error: 'Unable to sign in' });
@@ -190,24 +200,61 @@ app.post('/api/logout', (req, res, next) => {
     res.json({ ok: true });
   });
 });
-app.post('/api/orders', async (req, res) => {
+app.post('/api/field/login', async (req, res) => {
+  try {
+    const username = String(req.body.username || '').trim().toUpperCase();
+    const password = String(req.body.password || '');
+    const user = await db.prepare(`SELECT * FROM users WHERE username=? AND role='order_taker' AND removed=0`)
+      .get(username);
+    if (!user || !verifyPassword(password, user.password_hash)) {
+      return res.status(401).json({ error: 'Invalid manager ID or password' });
+    }
+    await new Promise((resolve, reject) => {
+      req.session.regenerate(error => error ? reject(error) : resolve());
+    });
+    req.session.userId = user.id;
+    await new Promise((resolve, reject) => {
+      req.session.save(error => error ? reject(error) : resolve());
+    });
+    res.json({ id: user.id, username: user.username, role: user.role, order_taker_id: user.order_taker_id, display_name: user.display_name });
+  } catch (error) {
+    console.error('Field manager login failed:', error);
+    res.status(500).json({ error: 'Unable to sign in' });
+  }
+});
+app.post('/api/field/logout', (req, res, next) => {
+  req.session.destroy(error => {
+    if (error) return next(error);
+    res.clearCookie('shop-ledger.field.sid', {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER)
+    });
+    res.json({ ok: true });
+  });
+});
+app.post('/api/field/orders', requireAuth, requireRole('order_taker'), async (req, res) => {
   try {
     requireFields(req.body, ['customer_name', 'customer_phone', 'items']);
     requirePhone(req.body.customer_phone);
     if (!Array.isArray(req.body.items) || !req.body.items.length) throw new Error('Order items are required');
-    const no = await nextNumber('REQ', 'REQUEST');
-    const id = uuid();
-    await db.prepare(`INSERT INTO orders(id,no,status,customer_name,customer_phone,customer_address,agent_id,agent_name,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?)`).run(id, no, 'pending', req.body.customer_name, req.body.customer_phone,
-      req.body.customer_address || null, req.body.agent_id || null, req.body.agent_name || null, Date.now());
-    const itemStmt = db.prepare('INSERT INTO order_items(id,order_id,product_id,name,unit,qty,price) VALUES (?,?,?,?,?,?,?)');
-    for (const item of req.body.items) {
-      const product = await db.prepare('SELECT * FROM products WHERE id=? AND removed=0').get(item.product_id);
-      if (!product) throw new Error(`Product not found: ${item.product_id}`);
-      await itemStmt.run(uuid(), id, product.id, product.name, product.unit,
-        roundQty(item.qty, product.unit), integerMoney(item.price ?? product.sell_price));
-    }
-    res.status(201).json(await db.prepare('SELECT * FROM orders WHERE id=?').get(id));
+    const order = await db.transaction(async database => {
+      const no = await nextNumber('REQ', 'REQUEST', database);
+      const id = uuid();
+      await database.prepare(`INSERT INTO orders(id,no,status,customer_name,customer_phone,customer_address,agent_id,agent_name,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?)`).run(id, no, 'pending', req.body.customer_name, req.body.customer_phone,
+        req.body.customer_address || null, req.authUser.order_taker_id, req.authUser.display_name, Date.now());
+      const itemStmt = database.prepare('INSERT INTO order_items(id,order_id,product_id,name,unit,qty,price) VALUES (?,?,?,?,?,?,?)');
+      for (const item of req.body.items) {
+        const product = await database.prepare('SELECT * FROM products WHERE id=? AND removed=0').get(item.product_id);
+        if (!product) throw new Error(`Product not found: ${item.product_id}`);
+        await itemStmt.run(uuid(), id, product.id, product.name, product.unit,
+          roundQty(item.qty, product.unit), product.sell_price);
+      }
+      return database.prepare('SELECT * FROM orders WHERE id=?').get(id);
+    });
+    res.status(201).json(order);
   } catch (error) { res.status(400).json({ error: error.message }); }
 });
 
@@ -259,6 +306,89 @@ app.post('/api/backup/restore', async (req, res) => {
   }
 });
 app.get('/api/session', (req, res) => res.json(req.authUser));
+app.get('/api/field/session', requireRole('order_taker'), (req, res) => res.json(req.authUser));
+app.get('/api/field/orders', requireRole('order_taker'), async (req, res, next) => {
+  try {
+    const rows = await db.prepare('SELECT * FROM orders WHERE agent_id=? ORDER BY created_at DESC')
+      .all(req.authUser.order_taker_id);
+    const orders = await Promise.all(rows.map(async order => {
+      const items = (await db.prepare('SELECT product_id AS pid,name,unit,qty,price FROM order_items WHERE order_id=?').all(order.id))
+        .map(item => ({ ...item, qty: quantityForMoney(item.qty, item.unit) }));
+      return {
+        id: order.id, no: order.no, ts: order.created_at, status: order.status,
+        cust: { n: order.customer_name, p: order.customer_phone || '', a: order.customer_address || '' },
+        agentId: order.agent_id || '', agent: order.agent_name || '', saleNo: order.sale_no || '', items
+      };
+    }));
+    res.json(orders);
+  } catch (error) {
+    next(error);
+  }
+});
+app.get('/api/field-managers', requireRole('admin'), async (req, res, next) => {
+  try {
+    const managers = await db.prepare(`SELECT u.id,u.order_taker_id AS manager_id,u.display_name AS name,
+      u.removed,u.created_at,COUNT(o.id) AS order_count,
+      COUNT(o.id) FILTER (WHERE o.status='pending') AS pending_count,MAX(o.created_at) AS last_order
+      FROM users u LEFT JOIN orders o ON o.agent_id=u.order_taker_id
+      WHERE u.role='order_taker' GROUP BY u.id ORDER BY u.created_at DESC`).all();
+    res.json(managers.map(manager => ({ ...manager, active: !manager.removed })));
+  } catch (error) {
+    next(error);
+  }
+});
+app.post('/api/field-managers', requireRole('admin'), async (req, res) => {
+  try {
+    const managerId = String(req.body.id || '').trim().toUpperCase();
+    const name = String(req.body.name || '').trim();
+    const password = String(req.body.password || '');
+    requireFields({ id: managerId, name, password }, ['id', 'name', 'password']);
+    if (!/^[A-Z0-9._-]{1,40}$/.test(managerId)) throw new Error('Use up to 40 letters, numbers, dots, underscores or hyphens for the manager ID');
+    if (name.length > 100) throw new Error('Name must be 100 characters or fewer');
+    if (password.length < 8 || password.length > 128) throw new Error('Password must be 8 to 128 characters');
+    const id = uuid();
+    await db.prepare(`INSERT INTO users(id,username,password_hash,role,order_taker_id,display_name,removed,created_at)
+      VALUES (?,?,?,'order_taker',?,?,0,?)`)
+      .run(id, managerId, hashPassword(password), managerId, name, Date.now());
+    res.status(201).json({ id, manager_id: managerId, name, active: true });
+  } catch (error) {
+    if (error.code === '23505') return res.status(409).json({ error: 'That manager ID is already in use' });
+    res.status(400).json({ error: error.message });
+  }
+});
+app.post('/api/field-managers/:id/status', requireRole('admin'), async (req, res) => {
+  try {
+    if (typeof req.body.active !== 'boolean') throw new Error('Choose an active or inactive status');
+    const result = await db.prepare(`UPDATE users SET removed=? WHERE id=? AND role='order_taker'`)
+      .run(req.body.active ? 0 : 1, req.params.id);
+    if (!result.rowCount) return res.status(404).json({ error: 'Field manager not found' });
+    res.json({ ok: true, active: req.body.active });
+  } catch (error) {
+    res.status(400).json({ error: error.message });
+  }
+});
+app.get('/api/field-managers/:id/orders', requireRole('admin'), async (req, res, next) => {
+  try {
+    const manager = await db.prepare(`SELECT order_taker_id FROM users WHERE id=? AND role='order_taker'`)
+      .get(req.params.id);
+    if (!manager) return res.status(404).json({ error: 'Field manager not found' });
+    const rows = await db.prepare('SELECT * FROM orders WHERE agent_id=? ORDER BY created_at DESC')
+      .all(manager.order_taker_id);
+    const orders = await Promise.all(rows.map(async order => {
+      const items = (await db.prepare('SELECT product_id AS pid,name,unit,qty,price FROM order_items WHERE order_id=?').all(order.id))
+        .map(item => ({ ...item, qty: quantityForMoney(item.qty, item.unit) }));
+      return {
+        id: order.id, no: order.no, ts: order.created_at, status: order.status,
+        cust: { n: order.customer_name, p: order.customer_phone || '', a: order.customer_address || '' },
+        agentId: order.agent_id || '', agent: order.agent_name || '', saleNo: order.sale_no || '',
+        total: items.reduce((sum, item) => sum + Math.round(item.qty * item.price), 0), items
+      };
+    }));
+    res.json(orders);
+  } catch (error) {
+    next(error);
+  }
+});
 app.post('/api/password', async (req, res) => {
   try {
     requireFields(req.body, ['current_password', 'new_password']);

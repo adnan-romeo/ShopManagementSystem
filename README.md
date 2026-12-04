@@ -7,9 +7,11 @@
 3. Run `npm install`, then `npm start`.
 4. Open `http://localhost:3000`.
 
-The server creates the required tables and initial admin account at startup. Sign in with `SHOP_LEDGER_ADMIN_USER` and `SHOP_LEDGER_ADMIN_PASSWORD`. Changing the configured admin password updates that account at startup; password changes made in the app remain in effect until the environment password is changed. Admin API requests use PostgreSQL-backed sessions, while the `#field` order-request page uses a limited public catalog endpoint.
+The server creates or updates the required tables and initial admin account at startup. Sign in with `SHOP_LEDGER_ADMIN_USER` and `SHOP_LEDGER_ADMIN_PASSWORD`. Changing the configured admin password updates that account at startup; password changes made in the app remain in effect until the environment password is changed. Admin and field-manager API requests use separate PostgreSQL-backed sessions; the `#field` order-request page reads its product catalog from a limited public endpoint.
 
 The database connection is configured through `DATABASE_URL`; use the same setting with your VPS PostgreSQL connection when deploying. Do not commit `.env` or expose the database directly to the public internet.
+
+Admins can create, activate, and deactivate field-manager accounts from the **Field Managers** page. Give each manager their ID and password; they sign in at the shared app link with `#field`. Order history and request status are stored in PostgreSQL and tied to the signed-in manager.
 
 ## Windows desktop app
 
