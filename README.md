@@ -20,7 +20,7 @@ The desktop app clears its saved sign-in cookie when it starts, so each new laun
 
 1. Install dependencies with `npm install`.
 2. Run `npm run desktop` to launch the desktop window.
-3. Use `npm run desktop:dist` on Windows to build the installer in `dist`.
+3. Use `npm run desktop:dist` on Windows to build the **Maya Traders V2.0** installer in `dist`.
 
 When closing, choose **Download backup & exit** to create the same password-encrypted backup as the web app, save it to a chosen location, and exit. If the backup is canceled or cannot be saved, the app stays open. **Exit without backup** remains available.
 

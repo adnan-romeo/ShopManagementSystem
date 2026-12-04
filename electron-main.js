@@ -39,6 +39,7 @@ function createWindow() {
     height: 850,
     minWidth: 760,
     minHeight: 600,
+    title: 'Maya Traders V2.0',
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -49,6 +50,10 @@ function createWindow() {
     }
   });
 
+  mainWindow.webContents.on('page-title-updated', event => {
+    event.preventDefault();
+    mainWindow.setTitle('Maya Traders V2.0');
+  });
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event, destination) => {
     try {
