@@ -13,8 +13,5 @@ contextBridge.exposeInMainWorld('shopLedgerDesktop', {
   },
   ready() {
     ipcRenderer.send('desktop:renderer-ready');
-  },
-  configureCloudUrl(url) {
-    return ipcRenderer.invoke('desktop:configure-cloud-url', url);
   }
 });

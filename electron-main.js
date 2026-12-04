@@ -1,17 +1,15 @@
 const { app, BrowserWindow, dialog, ipcMain } = require('electron');
 const fs = require('fs/promises');
 const path = require('path');
-const { pathToFileURL } = require('url');
 
+const DEFAULT_CLOUD_URL = 'https://shopmanagementsystem-r6yo.onrender.com';
 let mainWindow;
-let cloudUrl = '';
+let cloudUrl = DEFAULT_CLOUD_URL;
 let rendererReady = false;
 let closePromptOpen = false;
 let waitingForBackup = false;
 let backupRequestSent = false;
 let allowClose = false;
-let isConfigWindow = false;
-let settingsPath;
 
 function validateCloudUrl(value) {
   let url;
@@ -27,17 +25,6 @@ function validateCloudUrl(value) {
     throw new Error('Use HTTPS for cloud addresses. HTTP is allowed only for localhost.');
   }
   return url.origin;
-}
-
-async function readCloudUrl() {
-  if (process.env.SHOP_LEDGER_URL) return validateCloudUrl(process.env.SHOP_LEDGER_URL);
-  try {
-    const saved = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
-    return validateCloudUrl(saved.cloudUrl);
-  } catch (error) {
-    if (error.code === 'ENOENT') return '';
-    throw error;
-  }
 }
 
 function sendBackupRequest() {
@@ -64,7 +51,6 @@ function createWindow() {
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event, destination) => {
-    if (isConfigWindow) return;
     try {
       if (new URL(destination).origin !== cloudUrl) event.preventDefault();
     } catch {
@@ -76,7 +62,7 @@ function createWindow() {
   mainWindow.once('ready-to-show', () => mainWindow.show());
 
   mainWindow.on('close', event => {
-    if (isConfigWindow || allowClose) return;
+    if (allowClose) return;
     event.preventDefault();
     if (closePromptOpen || waitingForBackup) return;
 
@@ -107,36 +93,17 @@ function createWindow() {
     if (process.platform !== 'darwin') app.quit();
   });
 
-  if (cloudUrl) {
-    isConfigWindow = false;
-    mainWindow.loadURL(cloudUrl);
-  } else {
-    isConfigWindow = true;
-    mainWindow.loadFile(path.join(__dirname, 'desktop-config.html'));
-  }
+  mainWindow.loadURL(cloudUrl);
 }
 
 ipcMain.on('desktop:renderer-ready', event => {
-  if (!mainWindow || event.sender !== mainWindow.webContents || isConfigWindow) return;
+  if (!mainWindow || event.sender !== mainWindow.webContents) return;
   rendererReady = true;
   sendBackupRequest();
 });
 
-ipcMain.handle('desktop:configure-cloud-url', async (event, value) => {
-  if (!mainWindow || event.sender !== mainWindow.webContents || !isConfigWindow ||
-    event.senderFrame.url !== pathToFileURL(path.join(__dirname, 'desktop-config.html')).href) {
-    throw new Error('Cloud address can only be configured in the setup window.');
-  }
-  cloudUrl = validateCloudUrl(value);
-  await fs.writeFile(settingsPath, JSON.stringify({ cloudUrl }, null, 2), { mode: 0o600 });
-  isConfigWindow = false;
-  rendererReady = false;
-  await mainWindow.loadURL(cloudUrl);
-  return { saved: true };
-});
-
 ipcMain.handle('desktop:save-backup', async (event, payload) => {
-  if (!mainWindow || event.sender !== mainWindow.webContents || isConfigWindow || !waitingForBackup) {
+  if (!mainWindow || event.sender !== mainWindow.webContents || !waitingForBackup) {
     throw new Error('Backup is not currently requested.');
   }
   if (!payload || typeof payload.contents !== 'string' || payload.contents.length > 100 * 1024 * 1024) {
@@ -163,9 +130,8 @@ ipcMain.on('desktop:backup-complete', (event, saved) => {
   }
 });
 
-app.whenReady().then(async () => {
-  settingsPath = path.join(app.getPath('userData'), 'settings.json');
-  cloudUrl = await readCloudUrl();
+app.whenReady().then(() => {
+  cloudUrl = process.env.SHOP_LEDGER_URL ? validateCloudUrl(process.env.SHOP_LEDGER_URL) : DEFAULT_CLOUD_URL;
   createWindow();
   app.on('activate', () => {
     if (!mainWindow) createWindow();

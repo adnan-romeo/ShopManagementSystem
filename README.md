@@ -13,7 +13,7 @@ The database connection is configured through `DATABASE_URL`; use the same setti
 
 ## Windows desktop app
 
-The Electron desktop app opens the deployed Shop Ledger site and continues to use the existing cloud database and sign-in. It does not store a separate local copy of shop data. On first launch, enter the HTTPS address of the deployed app (the app must be served from the domain root). For local development, `http://localhost:3000` is also accepted.
+The Electron desktop app opens the deployed Shop Ledger site at `https://shopmanagementsystem-r6yo.onrender.com` and continues to use the existing cloud database and sign-in. It does not store a separate local copy of shop data. For local development, set `SHOP_LEDGER_URL=http://localhost:3000` before launching.
 
 1. Install dependencies with `npm install`.
 2. Run `npm run desktop` to launch the desktop window.

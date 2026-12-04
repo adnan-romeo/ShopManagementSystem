@@ -15,18 +15,21 @@
     "files": [
       "electron-main.js",
       "preload.js",
-      "desktop-config.html",
       "package.json"
     ],
     "directories": {
       "output": "dist"
     },
     "win": {
+      "icon": "assets/applogo-256.ico",
       "target": "nsis"
     },
     "nsis": {
       "oneClick": false,
-      "allowToChangeInstallationDirectory": true
+      "allowToChangeInstallationDirectory": true,
+      "installerIcon": "assets/applogo-256.ico",
+      "uninstallerIcon": "assets/applogo-256.ico",
+      "installerHeaderIcon": "assets/applogo-256.ico"
     }
   },
   "dependencies": {
