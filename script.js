@@ -408,7 +408,8 @@ async function commitSale(sale) {
     await api('/api/sales', {
       method: 'POST', body: JSON.stringify({
         items: sale.items.map(i => ({ product_id: i.pid, qty: i.qty, price: i.price, cost: i.cost })),
-        discount: sale.disc, paid: sale.paid, payment_method: sale.pay, customer: sale.cust,
+        discount: sale.disc, paid: sale.paid, payment_method: sale.pay,
+        customer: sale.cust ? { name: sale.cust.n, phone: sale.cust.p, address: sale.cust.a } : null,
         agent_id: sale.agentId || null, agent_name: sale.agent || null, request_no: sale.reqNo || null
       })
     });
@@ -573,10 +574,12 @@ document.addEventListener('click', e => {
   const a = b.dataset.act; if (!a) return;
   if (a === 'checkout') {
     const sub = cart.reduce((x, c) => x + Math.round(c.qty * c.price), 0), d = Math.min(P($('#disc').value), sub), pay = $('#pay').value;
-    const tot = sub - d, rv = $('#rcv').value, paid = Math.min(P(rv), tot); if (paid < tot && (!cu.p.trim() || !cu.n.trim())) return toast('Enter the customer name and phone for a sale with a balance due');
-    const sale = { id: uid(), no: '', ts: Date.now(), disc: d, total: tot, paid, pay, cloud: false, cust: (cu.n.trim() || cu.p.trim()) ? { n: cu.n.trim(), p: cu.p.trim(), a: cu.a.trim() } : null, items: cart.filter(c => c.qty > 0).map(c => ({ pid: c.pid, name: c.name, unit: c.unit, qty: c.qty, price: c.price, cost: prod(c.pid).cost })) };
+    const customer = { n: $('#cn').value.trim(), p: $('#cp').value.trim(), a: $('#ca').value.trim() };
+    cu = { n: customer.n, p: customer.p, a: customer.a };
+    const tot = sub - d, rv = $('#rcv').value, paid = Math.min(P(rv), tot); if (paid < tot && (!customer.p || !customer.n)) return toast('Enter the customer name and phone for a sale with a balance due');
+    const sale = { id: uid(), no: '', ts: Date.now(), disc: d, total: tot, paid, pay, cloud: false, cust: (customer.n || customer.p) ? customer : null, items: cart.filter(c => c.qty > 0).map(c => ({ pid: c.pid, name: c.name, unit: c.unit, qty: c.qty, price: c.price, cost: prod(c.pid).cost })) };
     if (!sale.items.length) return toast('Add at least one item');
-    holdConfirm('Confirm sale', sumT([['Customer', esc(cu.n || 'Walk-in customer')], ['Items', sale.items.length], ['Total', TK(tot)], ['Received now', TK(paid)], ['Balance due', TK(tot - paid)]]), 'Hold to sell', () => { sale.no = nextNo('INV', 'seq'); cart = []; cu = { p: '', n: '', a: '' }; commitSale(sale); render() })
+    holdConfirm('Confirm sale', sumT([['Customer', esc(customer.n || 'Walk-in customer')], ['Items', sale.items.length], ['Total', TK(tot)], ['Received now', TK(paid)], ['Balance due', TK(tot - paid)]]), 'Hold to sell', () => { sale.no = nextNo('INV', 'seq'); cart = []; cu = { p: '', n: '', a: '' }; commitSale(sale); render() })
   }
   if (a === 'lang') { lang = lang === 'en' ? 'bn' : 'en'; lsSet('sl-lang', lang); $('#modal').innerHTML = ''; render() }
   if (a === 'fullrcv') { const sub = cart.reduce((x, c) => x + Math.round(c.qty * c.price), 0); $('#rcv').value = (sub - Math.min(P($('#disc').value), sub)) / 100; sumUp() }
@@ -660,6 +663,9 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   const t = e.target;
+  if (t.id === 'cp') cu.p = t.value;
+  if (t.id === 'cn') cu.n = t.value;
+  if (t.id === 'ca') cu.a = t.value;
   if (t.id === 'backup-file') {
     const file = t.files && t.files[0]; if (!file) return;
     if (file.size > 50 * 1024 * 1024) { backupFile = null; toast('Backup file is too large'); return }
