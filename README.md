@@ -10,3 +10,13 @@
 The server creates the required tables and initial admin account at startup. Sign in with `SHOP_LEDGER_ADMIN_USER` and `SHOP_LEDGER_ADMIN_PASSWORD`. Changing the configured admin password updates that account at startup; password changes made in the app remain in effect until the environment password is changed. Admin API requests use PostgreSQL-backed sessions, while the `#field` order-request page uses a limited public catalog endpoint.
 
 The database connection is configured through `DATABASE_URL`; use the same setting with your VPS PostgreSQL connection when deploying. Do not commit `.env` or expose the database directly to the public internet.
+
+## Windows desktop app
+
+The Electron desktop app opens the deployed Shop Ledger site and continues to use the existing cloud database and sign-in. It does not store a separate local copy of shop data. On first launch, enter the HTTPS address of the deployed app (the app must be served from the domain root). For local development, `http://localhost:3000` is also accepted.
+
+1. Install dependencies with `npm install`.
+2. Run `npm run desktop` to launch the desktop window.
+3. Use `npm run desktop:dist` on Windows to build the installer in `dist`.
+
+When closing, choose **Download backup & exit** to create the same password-encrypted backup as the web app, save it to a chosen location, and exit. If the backup is canceled or cannot be saved, the app stays open. **Exit without backup** remains available.

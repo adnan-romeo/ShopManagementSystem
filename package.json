@@ -1,9 +1,33 @@
 {
   "name": "shop-ledger",
+  "version": "1.0.0",
   "private": true,
   "type": "commonjs",
+  "main": "electron-main.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "desktop": "electron .",
+    "desktop:dist": "electron-builder --win nsis"
+  },
+  "build": {
+    "appId": "com.shopledger.desktop",
+    "productName": "Shop Ledger",
+    "files": [
+      "electron-main.js",
+      "preload.js",
+      "desktop-config.html",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    }
   },
   "dependencies": {
     "connect-pg-simple": "^10.0.0",
@@ -11,5 +35,9 @@
     "express": "^5.1.0",
     "express-session": "^1.19.0",
     "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "electron": "^39.2.7",
+    "electron-builder": "^26.0.12"
   }
 }

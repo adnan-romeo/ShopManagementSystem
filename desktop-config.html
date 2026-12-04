@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'">
+  <title>Shop Ledger setup</title>
+  <style>
+    * { box-sizing: border-box }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px; background: #f4f6f8; color: #17212b; font: 15px "Segoe UI", sans-serif }
+    main { width: 100%; max-width: 460px; padding: 28px; border: 1px solid #e1e6eb; border-radius: 14px; background: white; box-shadow: 0 12px 34px #162b3d12 }
+    h1 { margin: 0 0 8px; font-size: 24px }
+    p { color: #627181; line-height: 1.5 }
+    label { display: block; margin: 20px 0 6px; font-weight: 600 }
+    input { width: 100%; padding: 12px; border: 1px solid #ccd5de; border-radius: 8px; font: inherit }
+    button { width: 100%; margin-top: 16px; padding: 12px; border: 0; border-radius: 8px; background: #1677d2; color: white; font: inherit; font-weight: 700; cursor: pointer }
+    #error { min-height: 22px; color: #b42318 }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Shop Ledger desktop</h1>
+    <p>Connect to your existing cloud app. Your shop data remains in its current cloud database.</p>
+    <form id="setup">
+      <label for="cloud-url">Shop Ledger app address</label>
+      <input id="cloud-url" type="url" required placeholder="https://shop.example.com" autocomplete="url">
+      <p>Use the address from the domain root. HTTPS is required except for localhost development.</p>
+      <p id="error" role="alert"></p>
+      <button type="submit">Connect</button>
+    </form>
+  </main>
+  <script>
+    document.querySelector('#setup').addEventListener('submit', async event => {
+      event.preventDefault();
+      const error = document.querySelector('#error');
+      error.textContent = '';
+      try {
+        await window.shopLedgerDesktop.configureCloudUrl(document.querySelector('#cloud-url').value);
+      } catch (cause) {
+        error.textContent = cause.message || 'Could not save the app address.';
+      }
+    });
+  </script>
+</body>
+</html>

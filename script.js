@@ -8,7 +8,7 @@ const ymd = t => { const d = new Date(t); return d.getFullYear() + '-' + pad(d.g
 const FIELD = location.hash === '#field', KEY = 'shop-ledger-v6', UNITS = ['kg', 'litre', 'piece', 'dozen', 'pack'], DEC = ['kg', 'litre'];
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const step = u => DEC.includes(u) ? '0.01' : '1';
-let S, cart = [], tab = 'sell', q = '', qi = '', acct = 'rec', ah = 'out', dk = 'sale', xmode = 'day', qa = '', lang = 'en', otm = 'rev', cu = { p: '', n: '', a: '' }, DB = null, DL = null, mode = 'day', now = ymd(Date.now()), rp = { day: now, month: now.slice(0, 7), year: now.slice(0, 4) }, backupFile = null, reqDate = '', salesDate = '';
+let S, cart = [], tab = 'sell', q = '', qi = '', acct = 'rec', ah = 'out', dk = 'sale', xmode = 'day', qa = '', lang = 'en', otm = 'rev', cu = { p: '', n: '', a: '' }, DB = null, DL = null, mode = 'day', now = ymd(Date.now()), rp = { day: now, month: now.slice(0, 7), year: now.slice(0, 4) }, backupFile = null, reqDate = '', salesDate = '', desktopExitPending = false;
 
 function mv(pid, qty, type, ref, ts) { S.moves.push({ id: uid(), pid, qty, type, ref, ts: ts || Date.now() }) }
 function emptyState() { return { products: [], moves: [], sales: [], exps: [], buys: [], pays: [], orders: [], seq: 0, seqB: 0, seqP: 0 } }
@@ -483,7 +483,10 @@ function showBackupOptions() {
   applyLang($('#modal'));
 }
 function showBackupPassword() {
-  $('#modal').innerHTML = `<div class="ov"><div class="md" style="max-width:440px"><h2>Create encrypted backup</h2><label for="bpw">Backup password (at least 8 characters)</label><input id="bpw" type="password" autocomplete="new-password"><label for="bpw2" style="margin-top:10px">Confirm password</label><input id="bpw2" type="password" autocomplete="new-password"><p class="st" id="bke" style="color:var(--bd);min-height:22px"></p><button class="btn" data-act="backup-save">Create encrypted backup</button> <button class="btn g" data-act="close">Cancel</button></div></div>`;
+  const heading = desktopExitPending ? 'Back up before exit' : 'Create encrypted backup';
+  const action = desktopExitPending ? 'Download backup & exit' : 'Create encrypted backup';
+  const notice = desktopExitPending ? '<p class="st">The backup is encrypted with this password and cannot be restored without it. Keep the password safe.</p>' : '';
+  $('#modal').innerHTML = `<div class="ov"><div class="md" style="max-width:440px"><h2>${heading}</h2>${notice}<label for="bpw">Backup password (at least 8 characters)</label><input id="bpw" type="password" autocomplete="new-password"><label for="bpw2" style="margin-top:10px">Confirm password</label><input id="bpw2" type="password" autocomplete="new-password"><p class="st" id="bke" style="color:var(--bd);min-height:22px"></p><button class="btn" data-act="backup-save">${action}</button> <button class="btn g" data-act="close">Cancel</button></div></div>`;
   applyLang($('#modal'));
 }
 function showRestorePassword() {
@@ -500,8 +503,17 @@ async function createBackup() {
     const key = await backupKey(password, salt, ['encrypt']);
     const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: new TextEncoder().encode(BACKUP_AAD) }, key, new TextEncoder().encode(JSON.stringify(data)));
     const file = { format: 'shop-ledger-encrypted-backup', version: 1, iterations: BACKUP_ITERATIONS, salt: toBase64(salt), iv: toBase64(iv), ciphertext: toBase64(new Uint8Array(ciphertext)) };
+    const fileName = `shop-ledger-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    if (desktopExitPending) {
+      const result = await window.shopLedgerDesktop.saveBackup(JSON.stringify(file), fileName);
+      if (!result.saved) throw new Error(result.error || 'Backup was not saved');
+      desktopExitPending = false;
+      $('#modal').innerHTML = '';
+      window.shopLedgerDesktop.backupComplete(true);
+      return;
+    }
     const url = URL.createObjectURL(new Blob([JSON.stringify(file)], { type: 'application/json' })), link = document.createElement('a');
-    link.href = url; link.download = `shop-ledger-backup-${new Date().toISOString().slice(0, 10)}.json`; document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+    link.href = url; link.download = fileName; document.body.appendChild(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000);
     $('#modal').innerHTML = ''; toast('Encrypted backup downloaded');
   } catch (error) { if ($('#bke')) $('#bke').textContent = error.message || 'Backup failed' }
 }
@@ -605,7 +617,13 @@ document.addEventListener('click', e => {
     if (!amt || amt <= 0) return toast('Enter an amount'); if (amt > r.due) return toast('More than the balance due (' + TK(r.due) + ')');
     api('/api/payments', { method: 'POST', body: JSON.stringify({ kind: kind === 'rec' ? 'receivable' : 'payable', party_name: r.n, party_phone: r.p || null, amount: amt, method: $('#pm').value, note: $('#pn2').value.trim() }) }).then(async y => { await refreshState(); toast('Recorded ' + TK(amt)); if (tab === 'acct') render(); showDocX('pay', { ...y, kind, party: key, amt, name: y.party_name, phone: y.party_phone, ts: y.created_at, method: y.method, note: y.note }) }).catch(e => toast(e.message))
   }
-  if (a === 'close') $('#modal').innerHTML = '';
+  if (a === 'close') {
+    $('#modal').innerHTML = '';
+    if (desktopExitPending) {
+      desktopExitPending = false;
+      window.shopLedgerDesktop.backupComplete(false);
+    }
+  }
   if (a === 'print') { try { window.print() } catch (e) { toast('Printing is not available here. Use Download.') } }
   if (a === 'sync') { (async () => { let n = 0; for (const x of S.sales.filter(y => !y.cloud)) if (await push(x)) n++; toast(DB ? n + ' invoice(s) saved to cloud' : 'Cloud is not connected'); render() })() }
   if (a === 'addprod') {
@@ -674,6 +692,13 @@ async function initApp() {
 }
 initApp();
 document.head.insertAdjacentHTML('beforeend', '<style>' + INVCSS + '</style>');
+if (window.shopLedgerDesktop) {
+  window.shopLedgerDesktop.onBackupBeforeExit(() => {
+    desktopExitPending = true;
+    showBackupPassword();
+  });
+  window.shopLedgerDesktop.ready();
+}
 (async () => {
   try { DB = await window.claude.use('db') } catch (e) { } try { DL = await window.claude.use('downloads') } catch (e) { }
   $('#sy').innerHTML = '<b>●</b> Saved to database<br>Server: ' + (await fetch('/api/health').then(r => r.ok).catch(() => false) ? 'connected' : 'not connected');
