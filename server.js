@@ -51,6 +51,9 @@ function requireFields(body, fields) {
     }
   }
 }
+function requirePhone(value) {
+  if (!/^\d{11}$/.test(String(value || ''))) throw new Error('Phone number must be exactly 11 digits');
+}
 function roundQty(value, unit) {
   const n = Number(value);
   if (!Number.isFinite(n) || n <= 0) throw new Error('Quantity must be positive');
@@ -190,6 +193,7 @@ app.post('/api/logout', (req, res, next) => {
 app.post('/api/orders', async (req, res) => {
   try {
     requireFields(req.body, ['customer_name', 'customer_phone', 'items']);
+    requirePhone(req.body.customer_phone);
     if (!Array.isArray(req.body.items) || !req.body.items.length) throw new Error('Order items are required');
     const no = await nextNumber('REQ', 'REQUEST');
     const id = uuid();
@@ -352,6 +356,7 @@ app.post('/api/sales', async (req, res) => {
     const no = await nextNumber('INV', 'INVOICE', database);
     const id = uuid();
     const customer = req.body.customer || null;
+    if (customer?.phone) requirePhone(customer.phone);
     if (paid < total && (!customer?.name || !customer?.phone)) throw new Error('Customer name and phone are required for a balance due');
     let customerId = null;
     if (customer?.name) {

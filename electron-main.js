@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, session } = require('electron');
 const fs = require('fs/promises');
 const path = require('path');
 
@@ -145,7 +145,8 @@ ipcMain.on('desktop:backup-complete', (event, saved) => {
 
 app.whenReady().then(() => {
   cloudUrl = process.env.SHOP_LEDGER_URL ? validateCloudUrl(process.env.SHOP_LEDGER_URL) : DEFAULT_CLOUD_URL;
-  createWindow();
+  return session.defaultSession.cookies.remove(cloudUrl, 'shop-ledger.sid').then(createWindow);
+}).then(() => {
   app.on('activate', () => {
     if (!mainWindow) createWindow();
   });

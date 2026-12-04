@@ -36,7 +36,16 @@ async function load() {
 function save() { if (FIELD) return; }
 const prod = id => S.products.find(p => p.id === id);
 const stock = id => r3(S.moves.reduce((a, m) => m.pid === id ? a + m.qty : a, 0));
-function toast(m) { const t = $('#toast'); t.textContent = lang === 'bn' ? bnum(m) : m; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', 2400) }
+function toast(m) { const t = $('#toast'); t.className = ''; t.textContent = lang === 'bn' ? bnum(m) : m; t.style.display = 'block'; clearTimeout(toast.h); toast.h = setTimeout(() => t.style.display = 'none', 2400) }
+function resultToast(m, success) {
+  const t = $('#toast');
+  t.className = 'toast-result toast-' + (success ? 'success' : 'error');
+  t.textContent = (success ? '✓ ' : '✕ ') + (lang === 'bn' ? bnum(m) : m);
+  t.style.display = 'flex';
+  clearTimeout(toast.h);
+  toast.h = setTimeout(() => { t.style.display = 'none'; t.className = '' }, 2000);
+}
+const validPhone = value => /^\d{11}$/.test(value);
 const TABS = { sell: 'Sell', req: 'Sell requests', inv: 'Invoices', stock: 'Stock', acct: 'Accounts', exp: 'Expenses', rep: 'Reports' };
 const unitOpts = u => UNITS.map(x => `<option ${x === u ? 'selected' : ''}>${x}</option>`).join('');
 
@@ -45,7 +54,7 @@ function viewSell() {
   const sub = cart.reduce((a, c) => a + Math.round(c.qty * c.price), 0);
   return `<h1>Sell</h1><p class="sub">Search an item, add it to the bill, and complete the sale.</p><div class="grid"><div class="card"><input id="q" placeholder="Search items…" value="${esc(q)}">
   ${q && list.length && list.every(p => !(p.name + ' ' + (p.bn || '')).toLowerCase().includes(q.trim().toLowerCase())) ? `<p class="st"><i>Closest matches</i> “${esc(q)}”</p>` : ''}<div style="margin-top:12px">${list.map(p => { const s = stock(p.id); return `<button class="pick" data-add="${p.id}"><span>${esc(pn(p))}<small>${TK(p.sell)} per ${p.unit}</small></span><span class="tag ${s <= p.reorder ? 'wr' : 'ok'}">${s} ${p.unit} left</span></button>` }).join('') || '<p class="st">No match. Add the product on the Stock page.</p>'}</div></div>
-  <div class="card"><h2>Customer</h2><div class="f"><div><label>Phone number</label><input id="cp" list="cl" value="${esc(cu.p)}" placeholder="01XXXXXXXXX"></div><div><label>Customer name</label><input id="cn" value="${esc(cu.n)}"></div><div style="grid-column:1/-1"><label>Address (optional)</label><input id="ca" value="${esc(cu.a)}"></div></div><datalist id="cl">${phones().map(p => `<option value="${esc(p)}">`).join('')}</datalist><h2 style="margin:20px 0 14px">Current bill</h2>${cart.length ? `<table>${cart.map((c, i) => `<tr><td>${esc(pn(prod(c.pid)))}<div class="st">${TK(c.price)} per ${c.unit}</div></td><td><input class="q" type="number" min="0" step="${step(c.unit)}" value="${c.qty}" data-qty="${i}"></td><td class="n">${TK(Math.round(c.qty * c.price))}</td><td><button class="btn g" data-rm="${i}" aria-label="Remove">✕</button></td></tr>`).join('')}</table>` : '<p class="st">Your bill is empty. Pick an item on the left.</p>'}
+  <div class="card"><h2>Customer</h2><div class="f"><div><label>Phone number</label><input id="cp" type="tel" inputmode="numeric" pattern="[0-9]{11}" minlength="11" maxlength="11" list="cl" value="${esc(cu.p)}" placeholder="01XXXXXXXXX" title="Enter exactly 11 digits"></div><div><label>Customer name</label><input id="cn" value="${esc(cu.n)}"></div><div style="grid-column:1/-1"><label>Address (optional)</label><input id="ca" value="${esc(cu.a)}"></div></div><datalist id="cl">${phones().map(p => `<option value="${esc(p)}">`).join('')}</datalist><h2 style="margin:20px 0 14px">Current bill</h2>${cart.length ? `<table>${cart.map((c, i) => `<tr><td>${esc(pn(prod(c.pid)))}<div class="st">${TK(c.price)} per ${c.unit}</div></td><td><input class="q" type="number" min="0" step="${step(c.unit)}" value="${c.qty}" data-qty="${i}"></td><td class="n">${TK(Math.round(c.qty * c.price))}</td><td><button class="btn g" data-rm="${i}" aria-label="Remove">✕</button></td></tr>`).join('')}</table>` : '<p class="st">Your bill is empty. Pick an item on the left.</p>'}
   <div class="f" style="margin-top:14px"><div><label>Discount (৳)</label><input id="disc" type="number" min="0"></div><div><label>Received now (৳)</label><div style="display:flex;gap:6px"><input id="rcv" type="number" min="0" placeholder="Blank = 0"><button class="btn g" type="button" data-act="fullrcv">Full</button></div></div><div><label>Payment method</label><select id="pay"><option>Cash</option><option>Card</option><option>bKash</option></select></div></div>
   <div class="tot"><span>Total</span><span id="total">${TK(sub)}</span></div><p class="st" id="due" style="margin:-8px 0 12px"></p><button class="btn" style="width:100%" data-act="checkout" ${cart.length ? '' : 'disabled'}>Complete sale</button></div></div>`
 }
@@ -417,7 +426,8 @@ async function commitSale(sale) {
     const saved = [...S.sales].sort((a, b) => b.ts - a.ts)[0] || sale;
     showInv(saved);
     downloadInv(saved);
-  } catch (e) { toast(e.message) }
+    resultToast('Sale completed', true);
+  } catch (e) { resultToast(e.message, false) }
 }
 /* connection between the field app and the main app */
 function pubCat() { if (FIELD || !S) return; const c = { ts: Date.now(), items: live().map(p => ({ id: p.id, name: p.name, bn: p.bn || '', unit: p.unit, price: p.sell, stock: stock(p.id) })) }; lsSet('sl-catalog', c); if (DB) DB.doc('catalog/current').set(c).catch(() => { }) }
@@ -448,7 +458,7 @@ let fcart = [], fc = { n: '', p: '', a: '', g: lsGet('sl-agent', ''), i: lsGet('
 function renderField() {
   const items = CAT ? srch(CAT.items, fqs) : [], mine = lsGet('sl-mine', []), tot = fcart.reduce((a, c) => a + Math.round(c.qty * c.price), 0), fn = p => lang === 'bn' && p.bn ? p.bn : p.name, my = mine.map(id => FO[id]).filter(Boolean).sort((a, b) => b.ts - a.ts);
   $('#app').innerHTML = `<h1>Order request</h1><p class="sub">Choose items for the retailer and send the request to the dealership.</p>` + (!CAT ? `<div class="card"><p class="st">The stock list is not available yet. Open the main app once, and check that you are signed in.</p></div>` : `<div class="grid"><div class="card"><input id="fq" placeholder="Search items…" value="${esc(fqs)}"><div style="margin-top:12px">${items.map(p => `<button class="pick" data-fadd="${p.id}"><span>${esc(fn(p))}<small>${TK(p.price)} per ${p.unit}</small></span><span class="tag ${p.stock > 0 ? 'ok' : 'bd'}">${p.stock} ${p.unit} left</span></button>`).join('')}</div></div>
-  <div class="card"><h2>Retailer</h2><div class="f"><div><label>Shop / retailer name</label><input id="fn" value="${esc(fc.n)}"></div><div><label>Phone number</label><input id="fp" value="${esc(fc.p)}"></div><div style="grid-column:1/-1"><label>Address (optional)</label><input id="fa" value="${esc(fc.a)}"></div><div><label>Order taker ID</label><input id="fi" value="${esc(fc.i)}" placeholder="e.g. OT-101"></div><div><label>Your name (order taker)</label><input id="fg" value="${esc(fc.g)}"></div></div>
+  <div class="card"><h2>Retailer</h2><div class="f"><div><label>Shop / retailer name</label><input id="fn" value="${esc(fc.n)}"></div><div><label>Phone number</label><input id="fp" type="tel" inputmode="numeric" pattern="[0-9]{11}" minlength="11" maxlength="11" value="${esc(fc.p)}" placeholder="01XXXXXXXXX" title="Enter exactly 11 digits"></div><div style="grid-column:1/-1"><label>Address (optional)</label><input id="fa" value="${esc(fc.a)}"></div><div><label>Order taker ID</label><input id="fi" value="${esc(fc.i)}" placeholder="e.g. OT-101"></div><div><label>Your name (order taker)</label><input id="fg" value="${esc(fc.g)}"></div></div>
   <h2 style="margin:20px 0 10px">Request</h2>${fcart.length ? `<table>${fcart.map((c, i) => `<tr><td>${esc(c.name)}</td><td><input class="q" type="number" min="0" step="${step(c.unit)}" value="${c.qty}" data-fqty="${i}"></td><td class="n">${TK(Math.round(c.qty * c.price))}</td><td><button class="btn g" data-frm="${i}" aria-label="Remove">✕</button></td></tr>`).join('')}</table>` : '<p class="st">Pick items on the left.</p>'}<div class="tot"><span>Total</span><span>${TK(tot)}</span></div><button class="btn" style="width:100%" data-act="fsend" ${fcart.length ? '' : 'disabled'}>Send request</button></div></div>`) +
     `<div class="card wrap"><h2>My requests</h2>${my.length ? `<table>${my.map(o => `<tr><td>${o.no}</td><td>${new Date(o.ts).toLocaleString()}</td><td>${esc(o.cust.n)}</td><td class="n">${TK(o.items.reduce((a, i) => a + Math.round(i.qty * i.price), 0))}</td><td><span class="tag ${o.status === 'pending' ? 'wr' : o.status === 'confirmed' ? 'ok' : 'bd'}">${{ pending: 'Pending', confirmed: 'Confirmed', rejected: 'Rejected' }[o.status]}</span></td></tr>`).join('')}</table>` : '<p class="st">Nothing sent yet.</p>'}</div>`;
   if (fqs) { const i = $('#fq'); if (i) { i.focus(); i.setSelectionRange(fqs.length, fqs.length) } } applyLang($('#app'))
@@ -576,10 +586,11 @@ document.addEventListener('click', e => {
   if (a === 'checkout') {
     const sub = cart.reduce((x, c) => x + Math.round(c.qty * c.price), 0), d = Math.min(P($('#disc').value), sub), pay = $('#pay').value;
     const customer = { n: $('#cn').value.trim(), p: $('#cp').value.trim(), a: $('#ca').value.trim() };
+    if (customer.p && !validPhone(customer.p)) return resultToast('Phone number must be exactly 11 digits', false);
     cu = { n: customer.n, p: customer.p, a: customer.a };
-    const tot = sub - d, rv = $('#rcv').value, paid = Math.min(P(rv), tot); if (paid < tot && (!customer.p || !customer.n)) return toast('Enter the customer name and phone for a sale with a balance due');
+    const tot = sub - d, rv = $('#rcv').value, paid = Math.min(P(rv), tot); if (paid < tot && (!customer.p || !customer.n)) return resultToast('Enter the customer name and phone for a sale with a balance due', false);
     const sale = { id: uid(), no: '', ts: Date.now(), disc: d, total: tot, paid, pay, cloud: false, cust: (customer.n || customer.p) ? customer : null, items: cart.filter(c => c.qty > 0).map(c => ({ pid: c.pid, name: c.name, unit: c.unit, qty: c.qty, price: c.price, cost: prod(c.pid).cost })) };
-    if (!sale.items.length) return toast('Add at least one item');
+    if (!sale.items.length) return resultToast('Add at least one item', false);
     holdConfirm('Confirm sale', sumT([['Customer', esc(customer.n || 'Walk-in customer')], ['Items', sale.items.length], ['Total', TK(tot)], ['Received now', TK(paid)], ['Balance due', TK(tot - paid)]]), 'Hold to sell', () => { sale.no = nextNo('INV', 'seq'); cart = []; cu = { p: '', n: '', a: '' }; commitSale(sale); render() })
   }
   if (a === 'lang') { lang = lang === 'en' ? 'bn' : 'en'; lsSet('sl-lang', lang); $('#modal').innerHTML = ''; render() }
@@ -594,32 +605,34 @@ document.addEventListener('click', e => {
   if (a === 'backup-restore') restoreBackup();
   if (a === 'request-date-clear') { reqDate = ''; return render() }
   if (a === 'sales-date-clear') { salesDate = ''; return render() }
-  if (a === 'rmprod') { const p = prod(b.dataset.id); holdConfirm('Remove product', `<p><b>${esc(p.name)}</b></p><p class="st">It will be hidden from selling and stock. Its history is kept and you can restore it later.</p>`, 'Hold to remove', async () => { try { await api('/api/products/' + encodeURIComponent(b.dataset.id) + '/remove', { method: 'POST' }); await refreshState(); toast('Product removed'); render() } catch (e) { toast(e.message) } }) }
-  if (a === 'restore') { prod(b.dataset.id).gone = false; save(); toast('Product restored'); render() }
-  if (a === 'reqno') { const o = S.orders.find(x => x.id === b.dataset.id); if (o) api('/api/orders/' + encodeURIComponent(o.id) + '/reject', { method: 'POST' }).then(async () => { await refreshState(); render() }).catch(e => toast(e.message)) }
+  if (a === 'rmprod') { const p = prod(b.dataset.id); holdConfirm('Remove product', `<p><b>${esc(p.name)}</b></p><p class="st">It will be hidden from selling and stock. Its history is kept and you can restore it later.</p>`, 'Hold to remove', async () => { try { await api('/api/products/' + encodeURIComponent(b.dataset.id) + '/remove', { method: 'POST' }); await refreshState(); resultToast('Product removed', true); render() } catch (e) { resultToast(e.message, false) } }) }
+  if (a === 'restore') { prod(b.dataset.id).gone = false; save(); resultToast('Product restored', true); render() }
+  if (a === 'reqno') { const o = S.orders.find(x => x.id === b.dataset.id); if (o) api('/api/orders/' + encodeURIComponent(o.id) + '/reject', { method: 'POST' }).then(async () => { await refreshState(); render(); resultToast('Sell request rejected', true) }).catch(e => resultToast(e.message, false)) }
   if (a === 'reqok') {
-    const o = S.orders.find(x => x.id === b.dataset.id), L = reqLines(o); if (L.some(l => !l.ok)) return toast('Some items are short in stock. Receive stock first.');
+    const o = S.orders.find(x => x.id === b.dataset.id), L = reqLines(o);
+    if (L.some(l => !l.ok)) return resultToast('Some items are short in stock. Receive stock first.', false);
     const tot = L.reduce((x, l) => x + l.line, 0);
     holdConfirm('Confirm sell request', sumT([['Retailer', esc(o.cust.n)], ['Items', L.length], ['Total', TK(tot)]]) + '<label>Received now (৳)</label><input id="orcv" type="number" min="0" placeholder="Blank = 0">', 'Hold to confirm', async () => {
       try {
         await api('/api/orders/' + encodeURIComponent(o.id) + '/confirm', { method: 'POST', body: JSON.stringify({ paid: Math.min(P($('#orcv').value), tot), payment_method: 'Cash' }) });
-        await refreshState(); render(); toast('Sell request confirmed');
-      } catch (e) { toast(e.message) }
+        await refreshState(); render(); resultToast('Sell request confirmed', true);
+      } catch (e) { resultToast(e.message, false) }
     })
   }
   if (a === 'fsend') {
-    if (!fc.i.trim()) return toast('Enter your order taker ID'); if (!fc.n.trim() || !fc.p.trim()) return toast('Enter the retailer name and phone');
+    if (!fc.i.trim()) return resultToast('Enter your order taker ID', false); if (!fc.n.trim() || !fc.p.trim()) return resultToast('Enter the retailer name and phone', false);
+    if (!validPhone(fc.p.trim())) return resultToast('Phone number must be exactly 11 digits', false);
     holdConfirm('Confirm sending request', sumT([['Retailer', esc(fc.n)], ['Items', fcart.length], ['Total', TK(fcart.reduce((x, c) => x + Math.round(c.qty * c.price), 0))]]), 'Hold to send', async () => {
       try {
         await api('/api/orders', { method: 'POST', body: JSON.stringify({ customer_name: fc.n.trim(), customer_phone: fc.p.trim(), customer_address: fc.a.trim(), agent_id: fc.i.trim().toUpperCase(), agent_name: fc.g.trim(), items: fcart.map(c => ({ product_id: c.pid, qty: c.qty, price: c.price })) }) });
-        await refreshState(); lsSet('sl-agent', fc.g); lsSet('sl-agentid', fc.i); fcart = []; fc.n = fc.p = fc.a = ''; toast('Request sent'); renderField();
-      } catch (e) { toast(e.message) }
+        await refreshState(); lsSet('sl-agent', fc.g); lsSet('sl-agentid', fc.i); fcart = []; fc.n = fc.p = fc.a = ''; renderField(); resultToast('Request sent', true);
+      } catch (e) { resultToast(e.message, false) }
     })
   }
   if (a === 'settle') {
     const kind = b.dataset.kind, key = b.dataset.key, amt = P($('#pa').value), r = parties(kind).find(x => x.k === key);
-    if (!amt || amt <= 0) return toast('Enter an amount'); if (amt > r.due) return toast('More than the balance due (' + TK(r.due) + ')');
-    api('/api/payments', { method: 'POST', body: JSON.stringify({ kind: kind === 'rec' ? 'receivable' : 'payable', party_name: r.n, party_phone: r.p || null, amount: amt, method: $('#pm').value, note: $('#pn2').value.trim() }) }).then(async y => { await refreshState(); toast('Recorded ' + TK(amt)); if (tab === 'acct') render(); showDocX('pay', { ...y, kind, party: key, amt, name: y.party_name, phone: y.party_phone, ts: y.created_at, method: y.method, note: y.note }) }).catch(e => toast(e.message))
+    if (!amt || amt <= 0) return resultToast('Enter an amount', false); if (amt > r.due) return resultToast('More than the balance due (' + TK(r.due) + ')', false);
+    api('/api/payments', { method: 'POST', body: JSON.stringify({ kind: kind === 'rec' ? 'receivable' : 'payable', party_name: r.n, party_phone: r.p || null, amount: amt, method: $('#pm').value, note: $('#pn2').value.trim() }) }).then(async y => { await refreshState(); if (tab === 'acct') render(); showDocX('pay', { ...y, kind, party: key, amt, name: y.party_name, phone: y.party_phone, ts: y.created_at, method: y.method, note: y.note }); resultToast('Recorded ' + TK(amt), true) }).catch(e => resultToast(e.message, false))
   }
   if (a === 'close') {
     $('#modal').innerHTML = '';
@@ -631,20 +644,20 @@ document.addEventListener('click', e => {
   if (a === 'print') { try { window.print() } catch (e) { toast('Printing is not available here. Use Download.') } }
   if (a === 'sync') { (async () => { let n = 0; for (const x of S.sales.filter(y => !y.cloud)) if (await push(x)) n++; toast(DB ? n + ' invoice(s) saved to cloud' : 'Cloud is not connected'); render() })() }
   if (a === 'addprod') {
-    const n = $('#pn').value.trim(); if (!n) return toast('Enter a product name');
+    const n = $('#pn').value.trim(); if (!n) return resultToast('Enter a product name', false);
     const id = uid(), o = parseFloat($('#po').value) || 0;
-    api('/api/products', { method: 'POST', body: JSON.stringify({ name: n, bangla_name: $('#pb').value.trim(), unit: $('#pu').value, sell_price: P($('#ps').value), cost_price: P($('#pc').value), reorder_level: +$('#pr').value || 0, opening_quantity: o }) }).then(async () => { await refreshState(); toast('Product added'); render() }).catch(e => toast(e.message))
+    api('/api/products', { method: 'POST', body: JSON.stringify({ name: n, bangla_name: $('#pb').value.trim(), unit: $('#pu').value, sell_price: P($('#ps').value), cost_price: P($('#pc').value), reorder_level: +$('#pr').value || 0, opening_quantity: o }) }).then(async () => { await refreshState(); render(); resultToast('Product added', true) }).catch(e => resultToast(e.message, false))
   }
   if (a === 'buy') {
     const id = $('#bp').value, qy = parseFloat($('#bq').value), uc = P($('#bc').value);
-    if (!qy || qy <= 0 || !uc) return toast('Enter quantity and cost per unit');
+    if (!qy || qy <= 0 || !uc) return resultToast('Enter quantity and cost per unit', false);
     const tot = Math.round(qy * uc), bd = $('#bd').value.trim(), paid = Math.min(P(bd), tot), sup = $('#bs').value.trim();
-    if (paid < tot && !sup) return toast('Enter the supplier name when part of the bill is unpaid');
-    api('/api/purchases', { method: 'POST', body: JSON.stringify({ product_id: id, qty: qy, unit_cost: uc, paid, supplier: sup || 'Cash purchase' }) }).then(async bu => { await refreshState(); toast('Stock purchase saved'); render(); showDocX('buy', { ...bu, name: bu.supplier_name, unit: bu.unit, qty: bu.qty / (['kg', 'litre'].includes(bu.unit) ? 1000 : 1), unitCost: bu.unit_cost, total: bu.total, paid: bu.paid, supplier: bu.supplier_name, ts: bu.created_at }) }).catch(e => toast(e.message))
+    if (paid < tot && !sup) return resultToast('Enter the supplier name when part of the bill is unpaid', false);
+    api('/api/purchases', { method: 'POST', body: JSON.stringify({ product_id: id, qty: qy, unit_cost: uc, paid, supplier: sup || 'Cash purchase' }) }).then(async bu => { await refreshState(); render(); showDocX('buy', { ...bu, name: bu.supplier_name, unit: bu.unit, qty: bu.qty / (['kg', 'litre'].includes(bu.unit) ? 1000 : 1), unitCost: bu.unit_cost, total: bu.total, paid: bu.paid, supplier: bu.supplier_name, ts: bu.created_at }); resultToast('Stock purchase saved', true) }).catch(e => resultToast(e.message, false))
   }
   if (a === 'exp') {
-    const am = P($('#ea').value); if (!am) return toast('Enter an amount');
-    api('/api/expenses', { method: 'POST', body: JSON.stringify({ category: $('#ec').value, amount: am, note: $('#en').value }) }).then(async () => { await refreshState(); toast('Expense saved'); render() }).catch(e => toast(e.message))
+    const am = P($('#ea').value); if (!am) return resultToast('Enter an amount', false);
+    api('/api/expenses', { method: 'POST', body: JSON.stringify({ category: $('#ec').value, amount: am, note: $('#en').value }) }).then(async () => { await refreshState(); render(); resultToast('Expense saved', true) }).catch(e => resultToast(e.message, false))
   }
   if (a === 'csv') {
     const pre = rp[mode], ss = S.sales.filter(s => ymd(s.ts).startsWith(pre));
@@ -674,7 +687,7 @@ document.addEventListener('change', e => {
   }
   if (t.id === 'cp') { const m = [...S.sales].reverse().find(x => x.cust && x.cust.p === t.value.trim()); if (m && !cu.n) { cu.n = m.cust.n; cu.a = m.cust.a || ''; render() } }
   if (t.dataset.qty !== undefined) { const c = cart[+t.dataset.qty], v = Math.max(0, parseFloat(t.value) || 0), s = stock(c.pid); if (v > s) toast('Only ' + s + ' ' + c.unit + ' in stock'); c.qty = Math.min(v, s) || 1; render() }
-  if (t.dataset.price) { const p = prod(t.dataset.price); api('/api/products', { method: 'POST', body: JSON.stringify({ id: p.id, name: p.name, bangla_name: p.bn || '', unit: p.unit, sell_price: P(t.value), cost_price: p.cost, reorder_level: p.reorder || 0 }) }).then(async () => { await refreshState(); toast('Price updated'); render() }).catch(e => toast(e.message)) }
+  if (t.dataset.price) { const p = prod(t.dataset.price); api('/api/products', { method: 'POST', body: JSON.stringify({ id: p.id, name: p.name, bangla_name: p.bn || '', unit: p.unit, sell_price: P(t.value), cost_price: p.cost, reorder_level: p.reorder || 0 }) }).then(async () => { await refreshState(); render(); resultToast('Price updated', true) }).catch(e => resultToast(e.message, false)) }
   if (t.dataset.fqty !== undefined) { const c = fcart[+t.dataset.fqty], p = CAT.items.find(x => x.id === c.pid), v = Math.max(0, parseFloat(t.value) || 0); if (v > p.stock) toast('Only ' + p.stock + ' ' + c.unit + ' available'); c.qty = Math.min(v, p.stock) || 1; renderField() }
   if (t.id === 'request-date') { reqDate = t.value; render() }
   if (t.id === 'sales-date') { salesDate = t.value; render() }
@@ -689,6 +702,11 @@ async function initApp() {
     CAT = { ts: Date.now(), items: S.products.map(p => ({ ...p, price: p.sell, stock: stock(p.id), name: p.name, bn: p.bn || '' })) };
     renderField();
   } else {
+    if (window.shopLedgerDesktop) {
+      try { await api('/api/logout', { method: 'POST' }) } catch (error) { toast(error.message) }
+      showLock();
+      return;
+    }
     try {
       AUTH_USER = await api('/api/session');
       await load();
