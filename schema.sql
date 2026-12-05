@@ -67,12 +67,14 @@ CREATE TABLE IF NOT EXISTS sales (
   discount INTEGER NOT NULL DEFAULT 0,
   total INTEGER NOT NULL,
   paid INTEGER NOT NULL DEFAULT 0,
+  credit_used INTEGER NOT NULL DEFAULT 0,
   payment_method TEXT NOT NULL,
   agent_id TEXT,
   agent_name TEXT,
   request_no TEXT,
   created_at BIGINT NOT NULL
 );
+ALTER TABLE sales ADD COLUMN IF NOT EXISTS credit_used INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE IF NOT EXISTS sale_items (
   id TEXT PRIMARY KEY,
   sale_id TEXT NOT NULL REFERENCES sales(id),
@@ -82,6 +84,27 @@ CREATE TABLE IF NOT EXISTS sale_items (
   qty INTEGER NOT NULL,
   price INTEGER NOT NULL,
   cost INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sales_returns (
+  id TEXT PRIMARY KEY,
+  no TEXT NOT NULL UNIQUE,
+  sale_id TEXT NOT NULL REFERENCES sales(id),
+  total INTEGER NOT NULL,
+  refund_amount INTEGER NOT NULL DEFAULT 0,
+  note TEXT,
+  created_at BIGINT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sales_return_items (
+  id TEXT PRIMARY KEY,
+  return_id TEXT NOT NULL REFERENCES sales_returns(id),
+  sale_item_id TEXT NOT NULL REFERENCES sale_items(id),
+  product_id TEXT NOT NULL REFERENCES products(id),
+  name TEXT NOT NULL,
+  unit TEXT NOT NULL,
+  qty INTEGER NOT NULL,
+  price INTEGER NOT NULL,
+  cost INTEGER NOT NULL,
+  gross_amount INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS payments (
   id TEXT PRIMARY KEY,

@@ -9,10 +9,10 @@ const FIELD = location.hash === '#field', KEY = 'shop-ledger-v6', UNITS = ['kg',
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const step = u => DEC.includes(u) ? '0.01' : '1';
 let S, cart = [], tab = 'sell', q = '', qi = '', acct = 'rec', ah = 'out', dk = 'sale', xmode = 'day', qa = '', lang = 'en', otm = 'rev', cu = { p: '', n: '', a: '' }, DB = null, DL = null, mode = 'day', now = ymd(Date.now()), rp = { day: now, month: now.slice(0, 7), year: now.slice(0, 4) }, backupFile = null, reqDate = '', salesDate = '', desktopExitPending = false;
-let fieldManagers = [], managerHistoryFor = '', managerHistory = null, managerLoading = false, managerError = '';
+let fieldManagers = [], managerHistoryFor = '', managerHistory = null, managerLoading = false, managerError = '', returnSubmitting = false;
 
 function mv(pid, qty, type, ref, ts) { S.moves.push({ id: uid(), pid, qty, type, ref, ts: ts || Date.now() }) }
-function emptyState() { return { products: [], moves: [], sales: [], exps: [], buys: [], pays: [], orders: [], seq: 0, seqB: 0, seqP: 0 } }
+function emptyState() { return { products: [], moves: [], sales: [], returns: [], exps: [], buys: [], pays: [], orders: [], seq: 0, seqB: 0, seqP: 0 } }
 function seed() { S = emptyState() }
 async function api(path, options = {}) {
   const response = await fetch(path, { headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', ...options });
@@ -93,27 +93,44 @@ function viewExp() {
 }
 function viewRep() {
   const pre = rp[mode], key = t => ymd(t).slice(0, mode === 'day' ? 10 : mode === 'month' ? 7 : 4);
-  const sales = S.sales.filter(s => key(s.ts) === pre), exps = S.exps.filter(e => key(e.ts) === pre);
+  const sales = S.sales.filter(s => key(s.ts) === pre), returns = S.returns.filter(r => key(r.ts) === pre), exps = S.exps.filter(e => key(e.ts) === pre);
+  const saleById = new Map(S.sales.map(s => [s.id, s]));
   const cg = s => s.items.reduce((a, i) => a + Math.round(i.qty * i.cost), 0);
-  const rev = sales.reduce((a, s) => a + s.total, 0), cogs = sales.reduce((a, s) => a + cg(s), 0), gp = rev - cogs, ex = exps.reduce((a, e) => a + e.amt, 0), net = gp - ex;
-  const g = {}; sales.forEach(s => { const k = mode === 'year' ? ymd(s.ts).slice(0, 7) : ymd(s.ts); (g[k] = g[k] || { n: 0, rev: 0, gp: 0 }); g[k].n++; g[k].rev += s.total; g[k].gp += s.total - cg(s) });
-  const rows = Object.entries(g).sort(), mx = Math.max(1, ...rows.map(r => r[1].rev));
-  const top = {}; sales.forEach(s => s.items.forEach(i => { const t = top[i.name] = top[i.name] || { q: 0, r: 0, u: i.unit }; t.q += i.qty; t.r += Math.round(i.qty * i.price) }));
-  const tl = Object.entries(top).sort((a, b) => b[1].r - a[1].r).slice(0, 6), tm = Math.max(1, ...tl.map(x => x[1].r));
+  const returnCost = r => r.items.reduce((a, i) => a + Math.round(i.qty * i.cost), 0);
+  const rev = sales.reduce((a, s) => a + s.total, 0) - returns.reduce((a, r) => a + r.total, 0);
+  const cogs = sales.reduce((a, s) => a + cg(s), 0) - returns.reduce((a, r) => a + returnCost(r), 0);
+  const gp = rev - cogs, ex = exps.reduce((a, e) => a + e.amt, 0), net = gp - ex;
+  const periodKey = t => mode === 'year' ? ymd(t).slice(0, 7) : ymd(t);
+  const g = {};
+  sales.forEach(s => { const k = periodKey(s.ts); (g[k] = g[k] || { n: 0, rev: 0, gp: 0 }); g[k].n++; g[k].rev += s.total; g[k].gp += s.total - cg(s) });
+  returns.forEach(r => { const k = periodKey(r.ts); (g[k] = g[k] || { n: 0, rev: 0, gp: 0 }); g[k].n++; g[k].rev -= r.total; g[k].gp += returnCost(r) - r.total });
+  const rows = Object.entries(g).sort(), mx = Math.max(1, ...rows.map(r => Math.max(0, r[1].rev)));
+  const top = {};
+  const addTop = (item, qty, amount) => { const t = top[item.name] = top[item.name] || { q: 0, r: 0, u: item.unit }; t.q += qty; t.r += amount };
+  sales.forEach(s => s.items.forEach(i => addTop(i, i.qty, Math.round(i.qty * i.price))));
+  returns.forEach(r => r.items.forEach(i => addTop(i, -i.qty, -i.grossAmount)));
+  const tl = Object.entries(top).filter(([, t]) => t.q > 0 && t.r > 0).sort((a, b) => b[1].r - a[1].r).slice(0, 6), tm = Math.max(1, ...tl.map(x => x[1].r));
   const pay = {}; sales.forEach(s => pay[s.pay] = (pay[s.pay] || 0) + s.total);
-  const ot = {}; sales.forEach(s => { if (!s.agentId) return; const r = ot[s.agentId] = ot[s.agentId] || { id: s.agentId, n: s.agent || '', c: 0, rev: 0, gp: 0 }; if (s.agent) r.n = s.agent; r.c++; r.rev += s.total; r.gp += s.total - cg(s) });
+  returns.forEach(r => { const sale = saleById.get(r.saleId); if (sale) pay[sale.pay] = (pay[sale.pay] || 0) - r.total });
+  const ot = {};
+  sales.forEach(s => { if (!s.agentId) return; const r = ot[s.agentId] = ot[s.agentId] || { id: s.agentId, n: s.agent || '', c: 0, rev: 0, gp: 0 }; if (s.agent) r.n = s.agent; r.c++; r.rev += s.total; r.gp += s.total - cg(s) });
+  returns.forEach(ret => { const sale = saleById.get(ret.saleId); if (!sale || !sale.agentId) return; const r = ot[sale.agentId] = ot[sale.agentId] || { id: sale.agentId, n: sale.agent || '', c: 0, rev: 0, gp: 0 }; r.rev -= ret.total; r.gp += returnCost(ret) - ret.total });
   const ots = Object.values(ot).sort((a, b) => b[otm] - a[otm]), om = Math.max(1, ...ots.map(r => r[otm]));
   const otCard = `<div class="card wrap"><div class="rt" style="margin-bottom:10px"><h2 style="margin:0">Best order taker</h2><div class="seg">${[['rev', 'Sales'], ['gp', 'Gross profit'], ['c', 'Orders']].map(([k, v]) => `<button class="${k === otm ? 'on' : ''}" data-otm="${k}">${v}</button>`).join('')}</div></div>${ots.length ? `<table><tr><th>Rank</th><th>ID</th><th>Name</th><th class="n">Orders</th><th class="n">Sales</th><th class="n">Gross profit</th><th style="width:25%"></th></tr>${ots.map((r, i) => `<tr><td>${i + 1}${i === 0 ? ' <span class="tag ok">Best</span>' : ''}</td><td>${esc(r.id)}</td><td>${esc(r.n)}</td><td class="n">${r.c}</td><td class="n">${TK(r.rev)}</td><td class="n pos">${TK(r.gp)}</td><td><div class="bar"><i style="width:${r[otm] / om * 100}%"></i></div></td></tr>`).join('')}</table>` : '<p class="st">No order-taker sales in this period.</p>'}</div>`;
   const inp = mode === 'day' ? `<input type="date" id="rd" value="${rp.day}">` : mode === 'month' ? `<input type="month" id="rm" value="${rp.month}">` : `<input type="number" id="ry" min="2000" max="2100" value="${rp.year}" style="width:100px">`;
   const label = { day: 'Daily', month: 'Monthly', year: 'Yearly' }[mode];
-  const table = mode === 'day' ? `<tr><th>Time</th><th>Items</th><th>Payment</th><th class="n">Total</th><th class="n">Profit</th></tr>${[...sales].sort((a, b) => a.ts - b.ts).map(s => `<tr><td>${new Date(s.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td><td>${esc(s.items.map(i => i.qty + ' ' + i.unit + ' ' + i.name).join(', '))}</td><td>${s.pay}</td><td class="n">${TK(s.total)}</td><td class="n pos">${TK(s.total - cg(s))}</td></tr>`).join('')}`
-    : `<tr><th>${mode === 'month' ? 'Day' : 'Month'}</th><th class="n">Bills</th><th class="n">Sales</th><th class="n">Profit</th><th style="width:30%"></th></tr>${rows.map(([k, v]) => `<tr><td>${k}</td><td class="n">${v.n}</td><td class="n">${TK(v.rev)}</td><td class="n pos">${TK(v.gp)}</td><td><div class="bar"><i style="width:${v.rev / mx * 100}%"></i></div></td></tr>`).join('')}`;
+  const events = [
+    ...sales.map(s => ({ ts:s.ts, items:s.items.map(i => `${i.qty} ${i.unit} ${i.name}`).join(', '), pay:s.pay, total:s.total, profit:s.total-cg(s) })),
+    ...returns.map(r => { const sale = saleById.get(r.saleId); return { ts:r.ts, items:`Return ${r.no}: `+r.items.map(i => `${i.qty} ${i.unit} ${i.name}`).join(', '), pay:sale ? sale.pay : 'Return', total:-r.total, profit:returnCost(r)-r.total } })
+  ].sort((a,b)=>a.ts-b.ts);
+  const table = mode === 'day' ? `<tr><th>Time</th><th>Items / return</th><th>Payment</th><th class="n">Net amount</th><th class="n">Profit</th></tr>${events.map(e => `<tr><td>${new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td><td>${esc(e.items)}</td><td>${esc(e.pay)}</td><td class="n">${TK(e.total)}</td><td class="n ${e.profit >= 0 ? 'pos' : 'neg'}">${TK(e.profit)}</td></tr>`).join('')}`
+    : `<tr><th>${mode === 'month' ? 'Day' : 'Month'}</th><th class="n">Transactions</th><th class="n">Sales after returns</th><th class="n">Profit</th><th style="width:30%"></th></tr>${rows.map(([k, v]) => `<tr><td>${k}</td><td class="n">${v.n}</td><td class="n">${TK(v.rev)}</td><td class="n ${v.gp >= 0 ? 'pos' : 'neg'}">${TK(v.gp)}</td><td><div class="bar"><i style="width:${Math.max(0, v.rev) / mx * 100}%"></i></div></td></tr>`).join('')}`;
   return `<h1>Reports</h1><p class="sub">${label} sales, profit and expenses.</p>
   <div class="rt"><div class="seg">${['day', 'month', 'year'].map(m => `<button class="${m === mode ? 'on' : ''}" data-mode="${m}">${{ day: 'Daily', month: 'Monthly', year: 'Yearly' }[m]}</button>`).join('')}</div>${inp}<button class="btn g" data-act="csv">Download CSV</button></div>
-  <div class="kp"><div><small>Sales</small><b>${TK(rev)}</b><span>${sales.length} bills</span></div><div><small>Cost of goods</small><b>${TK(cogs)}</b><span>what the items cost you</span></div>
-  <div><small>Gross profit</small><b class="pos">${TK(gp)}</b><span>${rev ? Math.round(gp / rev * 100) : 0}% margin</span></div><div><small>Expenses</small><b>${TK(ex)}</b><span>${exps.length} entries</span></div>
+  <div class="kp"><div><small>Sales after returns</small><b>${TK(rev)}</b><span>${sales.length} invoices · ${returns.length} returns</span></div><div><small>Cost of goods</small><b>${TK(cogs)}</b><span>what the items cost you</span></div>
+  <div><small>Gross profit</small><b class="${gp >= 0 ? 'pos' : 'neg'}">${TK(gp)}</b><span>${rev ? Math.round(gp / rev * 100) : 0}% margin</span></div><div><small>Expenses</small><b>${TK(ex)}</b><span>${exps.length} entries</span></div>
   <div><small>Net profit</small><b class="${net >= 0 ? 'pos' : 'neg'}">${TK(net)}</b><span>gross profit − expenses</span></div></div>
-  <div class="card wrap"><h2>${mode === 'day' ? 'Sales on this day' : mode === 'month' ? 'Sales by day' : 'Sales by month'}</h2>${sales.length ? `<table>${table}</table>` : '<p class="st">No sales in this period. Pick another date or make a sale.</p>'}</div>
+  <div class="card wrap"><h2>${mode === 'day' ? 'Sales and returns on this day' : mode === 'month' ? 'Sales and returns by day' : 'Sales and returns by month'}</h2>${events.length ? `<table>${table}</table>` : '<p class="st">No sales or returns in this period. Pick another date or make a sale.</p>'}</div>
   ${otCard}<div class="grid"><div class="card"><h2>Best sellers by sales</h2>${tl.length ? tl.map(([n, t]) => `<div class="bar-row"><span>${esc(n)}</span><div class="bar" style="flex:1"><i style="width:${t.r / tm * 100}%"></i></div><span class="n" style="flex:0 0 100px">${t.q} ${t.u}</span></div>`).join('') : '<p class="st">Nothing sold in this period.</p>'}</div>
   <div class="card"><h2>Payment methods</h2>${Object.keys(pay).length ? Object.entries(pay).map(([k, v]) => `<div class="bar-row"><span>${k}</span><div class="bar p" style="flex:1"><i style="width:${v / rev * 100}%"></i></div><span class="n" style="flex:0 0 100px">${TK(v)}</span></div>`).join('') : '<p class="st">No payments yet.</p>'}<p><button class="btn g" data-act="chpw">Change password</button> <button class="btn g" data-act="backup-options">Backup and restore</button></p></div></div>`
 }
@@ -123,19 +140,23 @@ const phones = () => [...new Set(S.sales.map(x => x.cust && x.cust.p).filter(Boo
 const cloudTxt = () => 'Saved to database';
 function invHTML(x) {
   const c = x.cust || {}, sub = x.items.reduce((a, i) => a + Math.round(i.qty * i.price), 0);
+  const returnTotal = x.returnTotal || 0, refundTotal = (x.returns || []).reduce((a, r) => a + r.refund, 0);
+  const creditUsed = x.creditUsed || 0, netTotal = x.total - returnTotal, netPaid = x.paid + creditUsed - refundTotal;
   return `<div class="inv"><div class="ih"><div><b style="font-size:20px">মেসার্স মায়া ট্রেডার্স</b><br>খরনা বাজার, শাজাহানপুর, বগুড়া<br>Tel: 01710300233</div><div style="text-align:right"><b>${x.no}</b><br>${new Date(x.ts).toLocaleString()}<br>Payment: ${esc(x.pay)}</div></div>
   <div><b>Bill to</b><br>${esc(c.n || 'Walk-in customer')}${c.p ? '<br>' + esc(c.p) : ''}${c.a ? '<br>' + esc(c.a) : ''}</div>
   <table><tr><th>Item</th><th class="n">Qty</th><th class="n">Unit price</th><th class="n">Amount</th></tr>${x.items.map(i => `<tr><td>${esc(i.name)}</td><td class="n">${i.qty} ${i.unit}</td><td class="n">${TK(i.price)}</td><td class="n">${TK(Math.round(i.qty * i.price))}</td></tr>`).join('')}</table>
-  <div class="it"><div><span>Subtotal</span><span>${TK(sub)}</span></div><div><span>Discount</span><span>${TK(x.disc)}</span></div><div class="g"><span>Total</span><span>${TK(x.total)}</span></div><div><span>Paid</span><span>${TK(x.paid)}</span></div>${x.total > x.paid ? `<div style="color:#d6455d;font-weight:700"><span>Balance due</span><span>${TK(x.total - x.paid)}</span></div>` : ''}</div><div class="ft">Thank you for shopping with us.</div></div>`
+  ${x.returns && x.returns.length ? `<table><tr><th>Credit note</th><th>Date</th><th class="n">Returned value</th><th class="n">Cash refunded</th></tr>${x.returns.map(r => `<tr><td>${esc(r.no)}</td><td>${new Date(r.ts).toLocaleDateString()}</td><td class="n">−${TK(r.total)}</td><td class="n">${TK(r.refund)}</td></tr>`).join('')}</table>` : ''}
+  <div class="it"><div><span>Subtotal</span><span>${TK(sub)}</span></div><div><span>Discount</span><span>${TK(x.disc)}</span></div><div><span>Original invoice total</span><span>${TK(x.total)}</span></div>${returnTotal ? `<div><span>Returns / credit notes</span><span>−${TK(returnTotal)}</span></div>` : ''}<div class="g"><span>Net amount</span><span>${TK(netTotal)}</span></div><div><span>Paid at sale</span><span>${TK(x.paid)}</span></div>${creditUsed ? `<div><span>Customer credit applied</span><span>${TK(creditUsed)}</span></div>` : ''}${refundTotal ? `<div><span>Cash refunded</span><span>−${TK(refundTotal)}</span></div>` : ''}${netTotal > netPaid ? `<div style="color:#d6455d;font-weight:700"><span>Balance before later collections</span><span>${TK(netTotal - netPaid)}</span></div>` : netPaid > netTotal ? `<div style="color:#16845b;font-weight:700"><span>Customer credit</span><span>${TK(netPaid - netTotal)}</span></div>` : ''}</div><div class="ft">Thank you for shopping with us.</div></div>`
 }
 async function saveFile(name, data) {
   if (!DL) return toast('Downloads are not available in this view');
   try { await DL.save({ filename: name, data }) } catch (e) { toast(e && e.code === 'declined' ? 'Download cancelled' : 'Download failed') }
 }
 async function push(x) { if (!DB) return false; try { await DB.doc('invoices/' + x.id).set(JSON.parse(JSON.stringify(x))); x.cloud = true; save(); return true } catch (e) { return false } }
-const findDoc = (k, id) => (k === 'sale' ? S.sales : k === 'buy' ? S.buys : S.pays).find(x => x.id === id);
+const findDoc = (k, id) => (k === 'sale' ? S.sales : k === 'buy' ? S.buys : k === 'return' ? S.returns : S.pays).find(x => x.id === id);
 function docHTML(k, x) {
   const head = t => `<div class="inv"><div class="ih"><div><b style="font-size:20px">মেসার্স মায়া ট্রেডার্স</b><br>খরনা বাজার, শাজাহানপুর, বগুড়া<br>Tel: 01710300233</div><div style="text-align:right"><b>${x.no}</b><br>${new Date(x.ts).toLocaleString()}<br><b>${t}</b></div></div>`;
+  if (k === 'return') return head('Sales return / credit note') + `<div><b>Customer</b><br>${esc(x.cust.n || 'Walk-in customer')}${x.cust.p ? '<br>' + esc(x.cust.p) : ''}<br>Original invoice: ${esc(x.saleNo)}</div><table><tr><th>Item</th><th class="n">Qty returned</th><th class="n">Unit price</th><th class="n">Value before discount</th></tr>${x.items.map(i => `<tr><td>${esc(i.name)}</td><td class="n">${i.qty} ${i.unit}</td><td class="n">${TK(i.price)}</td><td class="n">${TK(i.grossAmount)}</td></tr>`).join('')}</table><div class="it"><div class="g"><span>Invoice credit</span><span>${TK(x.total)}</span></div><div><span>Cash refunded</span><span>${TK(x.refund)}</span></div></div>${x.note ? `<p>Note: ${esc(x.note)}</p>` : ''}<div class="ft">Returned items have been added back to stock.</div></div>`;
   if (k === 'buy') return head('Purchase bill') + `<div><b>Supplier</b><br>${esc(x.supplier)}</div><table><tr><th>Item</th><th class="n">Qty</th><th class="n">Unit cost</th><th class="n">Amount</th></tr><tr><td>${esc(x.name)}</td><td class="n">${x.qty} ${x.unit}</td><td class="n">${TK(x.unitCost)}</td><td class="n">${TK(x.total)}</td></tr></table><div class="it"><div class="g"><span>Total</span><span>${TK(x.total)}</span></div><div><span>Paid</span><span>${TK(x.paid)}</span></div>${x.total > x.paid ? `<div style="color:#d6455d;font-weight:700"><span>Balance due</span><span>${TK(x.total - x.paid)}</span></div>` : ''}</div></div>`;
   return head(x.kind === 'rec' ? 'Payment receipt' : 'Payment voucher') + `<div><b>${x.kind === 'rec' ? 'Received from' : 'Paid to'}</b><br>${esc(x.name || x.party)}${x.phone ? '<br>' + esc(x.phone) : ''}</div><table><tr><th>Method</th><th>Note</th><th class="n">Amount</th></tr><tr><td>${esc(x.method)}</td><td>${esc(x.note || '')}</td><td class="n">${TK(x.amt)}</td></tr></table><div class="ft">Thank you.</div></div>`
 }
@@ -143,55 +164,74 @@ function showDocX(k, x) { $('#modal').innerHTML = `<div class="ov"><div class="m
 const showInv = x => showDocX('sale', x);
 function downloadDoc(k, x) { const d = document.createElement('div'); d.innerHTML = k === 'sale' ? invHTML(x) : docHTML(k, x); applyLang(d); return saveFile(x.no + '.html', '<!DOCTYPE html><html lang="' + lang + '"><head><meta charset="utf-8"><title>' + x.no + '</title><style>' + INVCSS + 'body{margin:24px}</style></head><body>' + d.innerHTML + '</body></html>') }
 const downloadInv = x => downloadDoc('sale', x);
-function docList(k) { return (k === 'sale' ? S.sales.map(x => ({ x, no: x.no, ts: x.ts, name: x.cust ? x.cust.n || '' : 'Walk-in customer', phone: x.cust ? x.cust.p || '' : '', total: x.total, due: x.total - x.paid, cloud: x.cloud })) : k === 'buy' ? S.buys.map(x => ({ x, no: x.no, ts: x.ts, name: x.supplier, phone: '', total: x.total, due: x.total - x.paid })) : S.pays.map(x => ({ x, no: x.no, ts: x.ts, name: x.name || x.party, phone: x.phone || '', total: x.amt, due: 0 }))).sort((a, b) => b.ts - a.ts) }
+function docList(k) { return (k === 'sale' ? S.sales.map(x => ({ x, no: x.no, ts: x.ts, name: x.cust ? x.cust.n || '' : 'Walk-in customer', phone: x.cust ? x.cust.p || '' : '', total: x.total - (x.returnTotal || 0), due: x.total - (x.returnTotal || 0) - x.paid - (x.creditUsed || 0) + (x.returns || []).reduce((a, r) => a + r.refund, 0), cloud: x.cloud })) : k === 'buy' ? S.buys.map(x => ({ x, no: x.no, ts: x.ts, name: x.supplier, phone: '', total: x.total, due: x.total - x.paid })) : k === 'return' ? S.returns.map(x => ({ x, no: x.no, ts: x.ts, name: x.cust.n || '', phone: x.cust.p || '', total: x.total, due: 0 })) : S.pays.map(x => ({ x, no: x.no, ts: x.ts, name: x.name || x.party, phone: x.phone || '', total: x.amt, due: 0 }))).sort((a, b) => b.ts - a.ts) }
 const nameHit = (d, q) => { const t = q.trim().toLowerCase(); if (!t) return true; const dg = t.replace(/\D/g, ''); return (d.no || '').toLowerCase().includes(t) || !!(dg && (d.phone || '').replace(/\D/g, '').includes(dg)) || fz(d.name || '', q) < Infinity };
 function viewInv() {
   const dateFiltered = dk === 'sale' && salesDate;
   const L = docList(dk).filter(d => (!dateFiltered || ymd(d.ts) === salesDate) && nameHit(d, qi)), shown = dateFiltered ? L : L.slice(0, 40), pend = S.sales.filter(x => !x.cloud).length;
-  return `<h1>Invoices</h1><p class="sub">Every transaction has its own document. Search by name, phone or number.</p>
-  <div class="rt"><div class="seg">${[['sale', 'Sales'], ['buy', 'Purchases'], ['pay', 'Payments']].map(([k, v]) => `<button class="${k === dk ? 'on' : ''}" data-dk="${k}">${v}</button>`).join('')}</div></div>
+  return `<h1>Invoices</h1><p class="sub">Returns are recorded against the original invoice, restore stock, and issue a credit note.</p>
+  <div class="rt"><div class="seg">${[['sale', 'Sales'], ['return', 'Returns'], ['buy', 'Purchases'], ['pay', 'Payments']].map(([k, v]) => `<button class="${k === dk ? 'on' : ''}" data-dk="${k}">${v}</button>`).join('')}</div></div>
   <div class="card"><div class="f"><div style="grid-column:span 2"><label>Search</label><input id="qi" value="${esc(qi)}" placeholder="e.g. 01711 or Rahim"></div>${dk === 'sale' ? `<div><label for="sales-date">Sales date</label><input id="sales-date" type="date" value="${salesDate}"></div>${dateFiltered ? '<button class="btn g" data-act="sales-date-clear">Show all dates</button>' : ''}<button class="btn g" data-act="sync" ${pend ? '' : 'disabled'}>Sync ${pend} to cloud</button>` : ''}</div></div>
-  <div class="card wrap"><h2>${L.length} document${L.length === 1 ? '' : 's'}${!dateFiltered && L.length > 40 ? ' (latest 40)' : ''}</h2>${L.length ? `<table><tr><th>Number</th><th>Date</th><th>Name</th><th>Phone</th><th class="n">Total</th>${dk === 'sale' ? '<th>Cloud</th>' : ''}<th></th></tr>${shown.map(d => `<tr><td>${d.no}</td><td>${new Date(d.ts).toLocaleDateString()}</td><td>${esc(d.name)}</td><td>${esc(d.phone)}</td><td class="n">${TK(d.total)}${d.due > 0 ? '<div class="st">' + TK(d.due) + ' due</div>' : ''}</td>${dk === 'sale' ? `<td>${d.cloud ? '<span class="tag ok">Saved</span>' : '<span class="tag wr">Waiting</span>'}</td>` : ''}<td><button class="btn g" data-doc="${dk}:${d.x.id}">View</button> <button class="btn g" data-dd="${dk}:${d.x.id}">Download</button></td></tr>`).join('')}</table>` : '<p class="st">Nothing matches. Try a different name or number.</p>'}</div>`
+  <div class="card wrap"><h2>${L.length} document${L.length === 1 ? '' : 's'}${!dateFiltered && L.length > 40 ? ' (latest 40)' : ''}</h2>${L.length ? `<table><tr><th>Number</th><th>Date</th><th>Name</th><th>Phone</th><th class="n">Total</th>${dk === 'sale' ? '<th>Cloud</th>' : ''}<th></th></tr>${shown.map(d => `<tr><td>${d.no}</td><td>${new Date(d.ts).toLocaleDateString()}</td><td>${esc(d.name)}</td><td>${esc(d.phone)}</td><td class="n">${TK(d.total)}${d.due > 0 ? '<div class="st">' + TK(d.due) + ' due</div>' : ''}</td>${dk === 'sale' ? `<td>${d.cloud ? '<span class="tag ok">Saved</span>' : '<span class="tag wr">Waiting</span>'}</td>` : ''}<td><button class="btn g" data-doc="${dk}:${d.x.id}">View</button> <button class="btn g" data-dd="${dk}:${d.x.id}">Download</button>${dk === 'sale' && d.x.items.some(i => i.qty > (i.returned || 0)) ? ` <button class="btn g" data-act="return-sale" data-id="${d.x.id}">Return items</button>` : ''}</td></tr>`).join('')}</table>` : '<p class="st">Nothing matches. Try a different name or number.</p>'}</div>`
+}
+function showReturnForm(s) {
+  const items = s.items.filter(i => i.qty > (i.returned || 0));
+  $('#modal').innerHTML = `<div class="ov"><div class="md"><div class="mt"><h2>Return items · ${esc(s.no)}</h2><button class="btn g" data-act="close">Cancel</button></div><p class="st">Enter only the quantity physically received back. It will be added to stock and credited against this invoice. Any extra payment remains as customer credit unless refunded below.</p>${s.cust ? '' : '<p class="st neg">This walk-in invoice has no customer account, so refund the full return credit in cash.</p>'}<div class="wrap"><table><tr><th>Item</th><th class="n">Sold</th><th class="n">Returned</th><th>Return now</th></tr>${items.map(i => `<tr><td>${esc(i.name)}<div class="st">${TK(i.price)} per ${i.unit}</div></td><td class="n">${i.qty} ${i.unit}</td><td class="n">${i.returned || 0} ${i.unit}</td><td><input type="number" min="0" max="${i.qty - (i.returned || 0)}" step="${step(i.unit)}" value="0" data-return-item="${i.id}"></td></tr>`).join('')}</table></div><div class="f" style="margin-top:14px"><div><label for="return-refund">Cash refunded now (৳)</label><input id="return-refund" type="number" min="0" step="0.01" value="0"></div><div><label for="return-note">Reason / note (optional)</label><input id="return-note"></div></div><p class="st">Refunds are limited to the customer's available credit after this return.</p><button class="btn" data-act="submit-return" data-id="${s.id}">Save return and update stock</button></div></div>`;
+  applyLang($('#modal'));
 }
 const cloud = (c, o) => { if (DB) try { DB.doc(c + '/' + o.id).set(JSON.parse(JSON.stringify(o))).catch(() => { }) } catch (e) { } };
-function sumUp() { const sub = cart.reduce((x, c) => x + Math.round(c.qty * c.price), 0), t = sub - Math.min(P($('#disc').value), sub), r = $('#rcv').value, pd = Math.min(P(r), t); $('#total').textContent = TK(t); $('#due').textContent = t > pd ? 'Customer owes ' + TK(t - pd) + ' (goes to Accounts)' : '' }
+function customerCredit(name, phone) { const party = parties('rec').find(r => phone ? r.p === phone : r.n === name); return party ? party.credit : 0 }
+function sumUp() {
+  const sub = cart.reduce((x, c) => x + Math.round(c.qty * c.price), 0), t = sub - Math.min(P($('#disc').value), sub);
+  const credit = Math.min(customerCredit(cu.n, cu.p), t), paid = Math.min(P($('#rcv').value), t - credit);
+  $('#total').textContent = TK(t);
+  $('#due').textContent = (credit ? 'Customer credit applied ' + TK(credit) + '. ' : '') +
+    (t > credit + paid ? 'Customer owes ' + TK(t - credit - paid) + ' (goes to Accounts)' : '');
+}
 function paymentMatchesParty(payment, party, kind) { return kind === 'rec' ? (payment.phone ? payment.phone === party.p : payment.party === party.n) : payment.party === party.n }
 function parties(kind) {
   const m = {};
   if (kind === 'pay') S.buys.forEach(b => { const r = m[b.supplier] = m[b.supplier] || { k: b.supplier, n: b.supplier, p: '', tot: 0, paid: 0, last: 0 }; r.tot += b.total; r.paid += b.paid; r.last = Math.max(r.last, b.ts) });
   else S.sales.forEach(x => { if (!x.cust) return; const k = x.cust.p || x.cust.n, r = m[k] = m[k] || { k, n: x.cust.n || k, p: x.cust.p || '', tot: 0, paid: 0, last: 0 }; r.tot += x.total; r.paid += x.paid; r.last = Math.max(r.last, x.ts) });
+  if (kind === 'rec') S.returns.forEach(y => {
+    const key = y.cust.p || y.cust.n, r = m[key];
+    if (r) { r.tot -= y.total; r.paid -= y.refund; r.last = Math.max(r.last, y.ts) }
+  });
   S.pays.filter(y => y.kind === kind).forEach(y => {
     const r = kind === 'rec' ? (y.phone ? m[y.phone] : Object.values(m).find(p => p.n === y.party)) : m[y.party];
     if (r) { r.paid += y.amt; r.last = Math.max(r.last, y.ts) }
   });
-  return Object.values(m).map(r => ({ ...r, due: r.tot - r.paid }))
+  return Object.values(m).map(r => ({ ...r, due: r.tot - r.paid, credit: Math.max(r.paid - r.tot, 0) }))
 }
 function viewAcct() {
-  const rec = parties('rec'), pay = parties('pay'), sum = a => a.reduce((x, r) => x + Math.max(r.due, 0), 0), hit = r => nameHit({ name: r.n, phone: r.p || '' }, qa); let body;
+  const rec = parties('rec'), pay = parties('pay'), sum = a => a.reduce((x, r) => x + Math.max(r.due, 0), 0), credits = rec.filter(r => r.credit > 0), creditTotal = credits.reduce((x, r) => x + r.credit, 0), hit = r => nameHit({ name: r.n, phone: r.p || '' }, qa); let body;
   if (ah === 'out') {
     const rows = (acct === 'rec' ? rec : pay).filter(r => r.due > 0 && hit(r)).sort((a, b) => b.due - a.due);
-    body = rows.length ? `<table><tr><th>Name</th>${acct === 'rec' ? '<th>Phone</th>' : ''}<th class="n">Total billed</th><th class="n">Paid</th><th class="n">Due</th><th>Last activity</th><th></th></tr>${rows.map(r => `<tr><td>${esc(r.n)}</td>${acct === 'rec' ? '<td>' + esc(r.p) + '</td>' : ''}<td class="n">${TK(r.tot)}</td><td class="n">${TK(r.paid)}</td><td class="n ${acct === 'rec' ? 'pos' : 'neg'}"><b>${TK(r.due)}</b></td><td>${new Date(r.last).toLocaleDateString()}</td><td><button class="btn g" data-pk="${acct}" data-party="${esc(r.k)}">${acct === 'rec' ? 'Collect' : 'Pay'}</button></td></tr>`).join('')}</table>` : '<p class="st">Nothing outstanding here.</p>'
+    const visibleCredits = credits.filter(hit);
+    const creditSummary = acct === 'rec' && visibleCredits.length ? `<div class="st"><b>Customer credit to refund or carry forward: ${TK(visibleCredits.reduce((x, r) => x + r.credit, 0))}</b><br>${visibleCredits.map(r => `${esc(r.n)}: ${TK(r.credit)}`).join(' · ')}</div>` : '';
+    body = (rows.length ? `<table><tr><th>Name</th>${acct === 'rec' ? '<th>Phone</th>' : ''}<th class="n">Total billed</th><th class="n">Paid</th><th class="n">Due</th><th>Last activity</th><th></th></tr>${rows.map(r => `<tr><td>${esc(r.n)}</td>${acct === 'rec' ? '<td>' + esc(r.p) + '</td>' : ''}<td class="n">${TK(r.tot)}</td><td class="n">${TK(r.paid)}</td><td class="n ${acct === 'rec' ? 'pos' : 'neg'}"><b>${TK(r.due)}</b></td><td>${new Date(r.last).toLocaleDateString()}</td><td><button class="btn g" data-pk="${acct}" data-party="${esc(r.k)}">${acct === 'rec' ? 'Collect' : 'Pay'}</button></td></tr>`).join('')}</table>` : '<p class="st">Nothing outstanding here.</p>') + creditSummary;
   }
   else {
     const ev = [];
-    if (acct === 'rec') { S.sales.forEach(x => { if (x.cust && x.total > x.paid) ev.push({ ts: x.ts, no: x.no, k: 'sale', id: x.id, n: x.cust.n || x.cust.p, p: x.cust.p || '', t: 'Credit given', a: x.total - x.paid, c: 'wr' }) }); S.pays.filter(y => y.kind === 'rec').forEach(y => ev.push({ ts: y.ts, no: y.no, k: 'pay', id: y.id, n: y.name, p: y.phone || '', t: 'Collection', a: y.amt, c: 'ok' })) }
+    if (acct === 'rec') { S.sales.forEach(x => { const due = x.total - x.paid - (x.creditUsed || 0); if (x.cust && due > 0) ev.push({ ts: x.ts, no: x.no, k: 'sale', id: x.id, n: x.cust.n || x.cust.p, p: x.cust.p || '', t: 'Credit given', a: due, c: 'wr' }); if (x.cust && x.creditUsed) ev.push({ ts: x.ts, no: x.no, k: 'sale', id: x.id, n: x.cust.n || x.cust.p, p: x.cust.p || '', t: 'Customer credit applied', a: x.creditUsed, c: 'ok' }) }); S.returns.forEach(y => ev.push({ ts: y.ts, no: y.no, k: 'return', id: y.id, n: y.cust.n || y.cust.p, p: y.cust.p || '', t: 'Goods returned / credit note', a: y.total, c: 'ok' })); S.pays.filter(y => y.kind === 'rec').forEach(y => ev.push({ ts: y.ts, no: y.no, k: 'pay', id: y.id, n: y.name, p: y.phone || '', t: 'Collection', a: y.amt, c: 'ok' })) }
     else { S.buys.forEach(x => { if (x.total > x.paid) ev.push({ ts: x.ts, no: x.no, k: 'buy', id: x.id, n: x.supplier, p: '', t: 'Bought on credit', a: x.total - x.paid, c: 'wr' }) }); S.pays.filter(y => y.kind === 'pay').forEach(y => ev.push({ ts: y.ts, no: y.no, k: 'pay', id: y.id, n: y.name, p: '', t: 'Payment made', a: y.amt, c: 'ok' })) }
     const L = ev.filter(e => hit(e)).sort((a, b) => b.ts - a.ts);
     body = L.length ? `<table><tr><th>Date</th><th>Document</th><th>Name</th><th>Event</th><th class="n">Amount</th><th></th></tr>${L.slice(0, 50).map(e => `<tr><td>${new Date(e.ts).toLocaleDateString()}</td><td>${e.no}</td><td>${esc(e.n)}</td><td><span class="tag ${e.c}">${e.t}</span></td><td class="n">${TK(e.a)}</td><td><button class="btn g" data-doc="${e.k}:${e.id}">View</button></td></tr>`).join('')}</table>` : '<p class="st">No history yet.</p>'
   }
   return `<h1>Accounts</h1><p class="sub">Money customers owe you, and money you owe suppliers.</p>
-  <div class="kp"><div><small>To collect from customers</small><b class="pos">${TK(sum(rec))}</b><span>${rec.filter(r => r.due > 0).length} customers</span></div><div><small>To pay to suppliers</small><b class="neg">${TK(sum(pay))}</b><span>${pay.filter(r => r.due > 0).length} suppliers</span></div><div><small>Net position</small><b class="${sum(rec) >= sum(pay) ? 'pos' : 'neg'}">${TK(sum(rec) - sum(pay))}</b><span>to collect − to pay</span></div></div>
+  <div class="kp"><div><small>To collect from customers</small><b class="pos">${TK(sum(rec))}</b><span>${rec.filter(r => r.due > 0).length} customers</span></div><div><small>Customer credit balances</small><b>${TK(creditTotal)}</b><span>${credits.length} customers</span></div><div><small>To pay to suppliers</small><b class="neg">${TK(sum(pay))}</b><span>${pay.filter(r => r.due > 0).length} suppliers</span></div><div><small>Net position</small><b class="${sum(rec) - creditTotal >= sum(pay) ? 'pos' : 'neg'}">${TK(sum(rec) - creditTotal - sum(pay))}</b><span>receivables − customer credit − payables</span></div></div>
   <div class="rt"><div class="seg"><button class="${acct === 'rec' ? 'on' : ''}" data-acct="rec">Receivable</button><button class="${acct === 'pay' ? 'on' : ''}" data-acct="pay">Payable</button></div><div class="seg"><button class="${ah === 'out' ? 'on' : ''}" data-ah="out">Outstanding</button><button class="${ah === 'hist' ? 'on' : ''}" data-ah="hist">History</button></div><input id="qa" value="${esc(qa)}" placeholder="Search name or phone" style="width:220px"></div>
   <div class="card wrap"><h2>${acct === 'rec' ? 'Receivable' : 'Payable'}</h2>${body}</div>`
 }
 function showParty(kind, key) {
   const r = parties(kind).find(x => x.k === key); if (!r) return; const L = [];
   if (kind === 'pay') S.buys.filter(b => b.supplier === key).forEach(b => L.push({ ts: b.ts, d: 'Delivery: ' + b.qty + ' ' + b.unit + ' ' + b.name, bill: b.total, paid: b.paid }));
-  else S.sales.filter(x => x.cust && (x.cust.p || x.cust.n) === key).forEach(x => L.push({ ts: x.ts, d: 'Invoice ' + x.no, bill: x.total, paid: x.paid }));
+  else S.sales.filter(x => x.cust && (x.cust.p || x.cust.n) === key).forEach(x => L.push({ ts: x.ts, d: 'Invoice ' + x.no + ((x.creditUsed || 0) ? ' · customer credit applied ' + TK(x.creditUsed) : ''), bill: x.total, paid: x.paid }));
+  if (kind === 'rec') S.returns.filter(y => (y.cust.p || y.cust.n) === key).forEach(y => L.push({ ts: y.ts, d: 'Return · ' + y.no, bill: -y.total, paid: -y.refund }));
   S.pays.filter(y => y.kind === kind && paymentMatchesParty(y, r, kind)).forEach(y => L.push({ ts: y.ts, d: (kind === 'rec' ? 'Collected' : 'Paid') + ' · ' + y.method + (y.note ? ' · ' + y.note : ''), bill: 0, paid: y.amt }));
   L.sort((a, b) => a.ts - b.ts); let bal = 0; L.forEach(l => { bal += l.bill - l.paid; l.bal = bal });
   $('#modal').innerHTML = `<div class="ov"><div class="md"><div class="mt"><b style="font-size:18px">${esc(r.n)}</b><button class="btn g" data-act="close">Close</button></div>
-  <p class="st">${esc(r.p)} Balance due: <b class="${r.due > 0 ? 'neg' : 'pos'}">${TK(r.due)}</b></p>
+  <p class="st">${esc(r.p)} ${r.due >= 0 ? 'Balance due:' : 'Customer credit:'} <b class="${r.due > 0 ? 'neg' : 'pos'}">${TK(Math.abs(r.due))}</b></p>
   <div class="f"><div><label>Amount (৳)</label><input id="pa" type="number" min="0" step="0.01" value="${r.due > 0 ? r.due / 100 : ''}"></div><div><label>Method</label><select id="pm"><option>Cash</option><option>bKash</option><option>Bank</option></select></div><div><label>${kind === 'rec' ? 'Collected by / note' : 'Note'}</label><input id="pn2"></div><button class="btn" data-act="settle" data-kind="${kind}" data-key="${esc(key)}">${kind === 'rec' ? 'Record collection' : 'Record payment'}</button></div>
   <h2 style="margin:20px 0 8px">Statement${L.length > 25 ? ' (latest 25)' : ''}</h2><div class="wrap"><table><tr><th>Date</th><th>Details</th><th class="n">Billed</th><th class="n">Paid</th><th class="n">Balance</th></tr>${L.slice(-25).reverse().map(l => `<tr><td>${new Date(l.ts).toLocaleDateString()}</td><td>${esc(l.d)}</td><td class="n">${l.bill ? TK(l.bill) : ''}</td><td class="n">${l.paid ? TK(l.paid) : ''}</td><td class="n">${TK(l.bal)}</td></tr>`).join('')}</table></div></div></div>`
 }
@@ -461,7 +501,7 @@ function reqLines(o) { return o.items.map(i => { const p = prod(i.pid), price = 
 function viewReq() {
   const matching = [...S.orders].filter(o => !reqDate || ymd(o.ts) === reqDate).sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) || b.ts - a.ts);
   const list = reqDate ? matching : matching.slice(0, 30), link = location.href.split('#')[0] + '#field';
-  return `<h1>Sell requests</h1><p class="sub">Orders sent by your field team. Confirm one to create the sale and its invoice.</p>
+  return `<h1>Sell requests</h1><p class="sub">Orders sent by your field team. Confirm one to create the sale and its invoice. If the retailer accepts fewer items, record the returned quantity from the invoice.</p>
   <div class="card"><h2>Field app link</h2><input readonly value="${esc(link)}" onfocus="this.select()"><p class="st">Share this link with your order takers. They need access to this page. Stock and prices update here automatically.</p></div>
   <div class="rt"><label for="request-date">Requests date</label><input id="request-date" type="date" value="${reqDate}">${reqDate ? '<button class="btn g" data-act="request-date-clear">Show all dates</button>' : ''}<span class="st">${reqDate ? list.length + ' matching request(s)' : matching.length > 30 ? 'Showing latest 30 of ' + matching.length + ' requests' : ''}</span></div>
   ${list.length ? list.map(o => {
@@ -653,6 +693,45 @@ document.addEventListener('click', e => {
   if (b.dataset.frm) { fcart.splice(+b.dataset.frm, 1); return renderField() }
   const a = b.dataset.act; if (!a) return;
   if (a === 'refresh') return window.shopLedgerDesktop.refresh();
+  if (a === 'return-sale') {
+    const sale = S.sales.find(x => x.id === b.dataset.id);
+    if (sale) showReturnForm(sale);
+    return;
+  }
+  if (a === 'submit-return') {
+    const items = [...$('#modal').querySelectorAll('[data-return-item]')]
+      .map(input => ({ sale_item_id: input.dataset.returnItem, qty: parseFloat(input.value) || 0 }))
+      .filter(item => item.qty > 0);
+    if (!items.length) return resultToast('Enter at least one quantity to return', false);
+    if (returnSubmitting) return;
+    const sale = S.sales.find(item => item.id === b.dataset.id);
+    const refundAmount = P($('#return-refund').value), note = $('#return-note').value.trim();
+    const itemText = items.map(item => {
+      const line = sale.items.find(x => x.id === item.sale_item_id);
+      return `${item.qty} ${line.unit} ${line.name}`;
+    }).join(', ');
+    holdConfirm('Confirm sales return', sumT([
+      ['Invoice', esc(sale.no)], ['Items going back to stock', esc(itemText)], ['Cash refunded now', TK(refundAmount)]
+    ]) + '<p class="st">The invoice credit and customer balance will be recalculated from the original invoice.</p>', 'Hold to save return', async () => {
+      if (returnSubmitting) return;
+      returnSubmitting = true;
+      try {
+        const result = await api('/api/sales/' + encodeURIComponent(sale.id) + '/returns', {
+          method: 'POST', body: JSON.stringify({ items, refund_amount: refundAmount, note })
+        });
+        await refreshState();
+        const creditNote = S.returns.find(item => item.id === result.id);
+        if (!creditNote) throw new Error('Return was saved, but the credit note could not be loaded');
+        showDocX('return', creditNote);
+        resultToast('Return saved; stock and customer balance updated', true);
+      } catch (error) {
+        resultToast(error.message, false);
+      } finally {
+        returnSubmitting = false;
+      }
+    });
+    return;
+  }
   if (a === 'field-login') return doFieldLogin();
   if (a === 'field-logout') {
     (async () => {
@@ -700,13 +779,13 @@ document.addEventListener('click', e => {
     const customer = { n: $('#cn').value.trim(), p: $('#cp').value.trim(), a: $('#ca').value.trim() };
     if (customer.p && !validPhone(customer.p)) return resultToast('Phone number must be exactly 11 digits', false);
     cu = { n: customer.n, p: customer.p, a: customer.a };
-    const tot = sub - d, rv = $('#rcv').value, paid = Math.min(P(rv), tot); if (paid < tot && (!customer.p || !customer.n)) return resultToast('Enter the customer name and phone for a sale with a balance due', false);
-    const sale = { id: uid(), no: '', ts: Date.now(), disc: d, total: tot, paid, pay, cloud: false, cust: (customer.n || customer.p) ? customer : null, items: cart.filter(c => c.qty > 0).map(c => ({ pid: c.pid, name: c.name, unit: c.unit, qty: c.qty, price: c.price, cost: prod(c.pid).cost })) };
+    const tot = sub - d, rv = $('#rcv').value, creditUsed = Math.min(customerCredit(customer.n, customer.p), tot), paid = Math.min(P(rv), tot - creditUsed); if (paid + creditUsed < tot && (!customer.p || !customer.n)) return resultToast('Enter the customer name and phone for a sale with a balance due', false);
+    const sale = { id: uid(), no: '', ts: Date.now(), disc: d, total: tot, paid, creditUsed, pay, cloud: false, cust: (customer.n || customer.p) ? customer : null, items: cart.filter(c => c.qty > 0).map(c => ({ pid: c.pid, name: c.name, unit: c.unit, qty: c.qty, price: c.price, cost: prod(c.pid).cost })) };
     if (!sale.items.length) return resultToast('Add at least one item', false);
-    holdConfirm('Confirm sale', sumT([['Customer', esc(customer.n || 'Walk-in customer')], ['Items', sale.items.length], ['Total', TK(tot)], ['Received now', TK(paid)], ['Balance due', TK(tot - paid)]]), 'Hold to sell', () => { sale.no = nextNo('INV', 'seq'); cart = []; cu = { p: '', n: '', a: '' }; commitSale(sale); render() })
+    holdConfirm('Confirm sale', sumT([['Customer', esc(customer.n || 'Walk-in customer')], ['Items', sale.items.length], ['Total', TK(tot)], ['Customer credit applied', TK(creditUsed)], ['Received now', TK(paid)], ['Balance due', TK(tot - creditUsed - paid)]]), 'Hold to sell', () => { sale.no = nextNo('INV', 'seq'); cart = []; cu = { p: '', n: '', a: '' }; commitSale(sale); render() })
   }
   if (a === 'lang') { lang = lang === 'en' ? 'bn' : 'en'; lsSet('sl-lang', lang); $('#modal').innerHTML = ''; render() }
-  if (a === 'fullrcv') { const sub = cart.reduce((x, c) => x + Math.round(c.qty * c.price), 0); $('#rcv').value = (sub - Math.min(P($('#disc').value), sub)) / 100; sumUp() }
+  if (a === 'fullrcv') { const sub = cart.reduce((x, c) => x + Math.round(c.qty * c.price), 0), total = sub - Math.min(P($('#disc').value), sub); $('#rcv').value = Math.max(0, total - Math.min(customerCredit(cu.n, cu.p), total)) / 100; sumUp() }
   if (a === 'fullbd') { $('#bd').value = Math.round((parseFloat($('#bq').value) || 0) * P($('#bc').value)) / 100 || ''; $('#bd').dispatchEvent(new Event('input', { bubbles: true })) }
   if (a === 'hcancel') $('#hold').innerHTML = '';
   if (a === 'unlock') doUnlock(); if (a === 'lock') lockNow(); if (a === 'chpw') showChpw(); if (a === 'chpw2') doChpw();
@@ -724,9 +803,10 @@ document.addEventListener('click', e => {
     const o = S.orders.find(x => x.id === b.dataset.id), L = reqLines(o);
     if (L.some(l => !l.ok)) return resultToast('Some items are short in stock. Receive stock first.', false);
     const tot = L.reduce((x, l) => x + l.line, 0);
-    holdConfirm('Confirm sell request', sumT([['Retailer', esc(o.cust.n)], ['Items', L.length], ['Total', TK(tot)]]) + '<label>Received now (৳)</label><input id="orcv" type="number" min="0" placeholder="Blank = 0">', 'Hold to confirm', async () => {
+    const creditUsed = Math.min(customerCredit(o.cust.n, o.cust.p), tot);
+    holdConfirm('Confirm sell request', sumT([['Retailer', esc(o.cust.n)], ['Items', L.length], ['Total', TK(tot)], ['Customer credit applied', TK(creditUsed)], ['Balance after credit', TK(tot-creditUsed)]]) + '<label>Received now (৳)</label><input id="orcv" type="number" min="0" max="' + ((tot-creditUsed)/100) + '" placeholder="Blank = 0">', 'Hold to confirm', async () => {
       try {
-        await api('/api/orders/' + encodeURIComponent(o.id) + '/confirm', { method: 'POST', body: JSON.stringify({ paid: Math.min(P($('#orcv').value), tot), payment_method: 'Cash' }) });
+        await api('/api/orders/' + encodeURIComponent(o.id) + '/confirm', { method: 'POST', body: JSON.stringify({ paid: Math.min(P($('#orcv').value), tot-creditUsed), payment_method: 'Cash' }) });
         await refreshState(); render(); resultToast('Sell request confirmed', true);
       } catch (e) { resultToast(e.message, false) }
     })
@@ -774,8 +854,10 @@ document.addEventListener('click', e => {
     api('/api/expenses', { method: 'POST', body: JSON.stringify({ category: $('#ec').value, amount: am, note: $('#en').value }) }).then(async () => { await refreshState(); render(); resultToast('Expense saved', true) }).catch(e => resultToast(e.message, false))
   }
   if (a === 'csv') {
-    const pre = rp[mode], ss = S.sales.filter(s => ymd(s.ts).startsWith(pre));
-    const r = ['date,payment,items,discount,total'].concat(ss.map(s => [new Date(s.ts).toISOString(), s.pay, '"' + s.items.map(i => i.qty + ' ' + i.unit + ' ' + i.name).join('; ') + '"', s.disc / 100, s.total / 100].join(',')));
+    const pre = rp[mode], ss = S.sales.filter(s => ymd(s.ts).startsWith(pre)), rr = S.returns.filter(x => ymd(x.ts).startsWith(pre));
+    const r = ['date,type,document,payment,items,discount,total']
+      .concat(ss.map(s => [new Date(s.ts).toISOString(), 'Invoice', s.no, s.pay, '"' + s.items.map(i => i.qty + ' ' + i.unit + ' ' + i.name).join('; ') + '"', s.disc / 100, s.total / 100].join(',')))
+      .concat(rr.map(x => [new Date(x.ts).toISOString(), 'Return', x.no, 'Credit note', '"' + x.items.map(i => i.qty + ' ' + i.unit + ' ' + i.name).join('; ') + '"', 0, -x.total / 100].join(',')));
     saveFile('sales-' + pre + '.csv', r.join('\n'))
   }
 });
@@ -786,7 +868,7 @@ document.addEventListener('input', e => {
   if (e.target.id === 'fn') fc.n = e.target.value; if (e.target.id === 'fp') fc.p = e.target.value; if (e.target.id === 'fa') fc.a = e.target.value;
   if (e.target.id === 'qi') { qi = e.target.value; render() }
   if (e.target.id === 'cp') cu.p = e.target.value; if (e.target.id === 'cn') cu.n = e.target.value; if (e.target.id === 'ca') cu.a = e.target.value;
-  if (e.target.id === 'disc' || e.target.id === 'rcv') sumUp(); if (false) { const sub = cart.reduce((x, c) => x + Math.round(c.qty * c.price), 0); $('#total').textContent = TK(sub - Math.min(P(e.target.value), sub)) }
+  if (e.target.id === 'disc' || e.target.id === 'rcv' || e.target.id === 'cp' || e.target.id === 'cn') sumUp(); if (false) { const sub = cart.reduce((x, c) => x + Math.round(c.qty * c.price), 0); $('#total').textContent = TK(sub - Math.min(P(e.target.value), sub)) }
   if (['bq', 'bc', 'bd'].includes(e.target.id)) { const h = $('#bh'), t = Math.round((parseFloat($('#bq').value) || 0) * P($('#bc').value)), bd = $('#bd').value, p = Math.min(P(bd), t); if (h) h.textContent = 'Total ' + TK(t) + ' · Paid ' + TK(p) + ' · Due to supplier ' + TK(t - p) }
 });
 document.addEventListener('change', e => {
@@ -799,7 +881,7 @@ document.addEventListener('change', e => {
     if (file.size > 50 * 1024 * 1024) { backupFile = null; toast('Backup file is too large'); return }
     backupFile = file; showRestorePassword(); return;
   }
-  if (t.id === 'cp') { const m = [...S.sales].reverse().find(x => x.cust && x.cust.p === t.value.trim()); if (m && !cu.n) { cu.n = m.cust.n; cu.a = m.cust.a || ''; render() } }
+  if (t.id === 'cp') { const m = [...S.sales].reverse().find(x => x.cust && x.cust.p === t.value.trim()); if (m && !cu.n) { cu.n = m.cust.n; cu.a = m.cust.a || ''; render(); sumUp() } }
   if (t.dataset.qty !== undefined) { const c = cart[+t.dataset.qty], v = Math.max(0, parseFloat(t.value) || 0), s = stock(c.pid); if (v > s) toast('Only ' + s + ' ' + c.unit + ' in stock'); c.qty = Math.min(v, s) || 1; render() }
   if (t.dataset.price) { const p = prod(t.dataset.price); api('/api/products', { method: 'POST', body: JSON.stringify({ id: p.id, name: p.name, bangla_name: p.bn || '', unit: p.unit, sell_price: P(t.value), cost_price: p.cost, reorder_level: p.reorder || 0 }) }).then(async () => { await refreshState(); render(); resultToast('Price updated', true) }).catch(e => resultToast(e.message, false)) }
   if (t.dataset.fqty !== undefined) { const c = fcart[+t.dataset.fqty], p = CAT.items.find(x => x.id === c.pid), v = Math.max(0, parseFloat(t.value) || 0); if (v > p.stock) toast('Only ' + p.stock + ' ' + c.unit + ' available'); c.qty = Math.min(v, p.stock) || 1; renderField() }
