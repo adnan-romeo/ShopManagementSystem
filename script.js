@@ -167,7 +167,34 @@ function docHTML(k, x) {
 }
 function showDocX(k, x) { $('#modal').innerHTML = `<div class="ov"><div class="md"><div class="mt"><span class="st" id="ist">${k === 'sale' ? cloudTxt() : ''}</span><span><button class="btn g" data-dd="${k}:${x.id}">Download</button> <button class="btn g" data-act="print">Print</button> <button class="btn" data-act="close">Close</button></span></div>${k === 'sale' ? invHTML(x) : docHTML(k, x)}</div></div>`; applyLang($('#modal')) }
 const showInv = x => showDocX('sale', x);
-function downloadDoc(k, x) { const d = document.createElement('div'); d.innerHTML = k === 'sale' ? invHTML(x) : docHTML(k, x); applyLang(d); return saveFile(x.no + '.html', '<!DOCTYPE html><html lang="' + lang + '"><head><meta charset="utf-8"><title>' + x.no + '</title><style>' + INVCSS + 'body{margin:24px}</style></head><body>' + d.innerHTML + '</body></html>') }
+async function downloadDoc(k, x) {
+  const d = document.createElement('div');
+  d.innerHTML = k === 'sale' ? invHTML(x) : docHTML(k, x);
+  applyLang(d);
+  const html = '<!DOCTYPE html><html lang="' + lang + '"><head><meta charset="utf-8"><title>' + x.no + '</title><style>' + INVCSS + 'body{margin:24px}</style></head><body>' + d.innerHTML + '</body></html>';
+  if (window.shopLedgerDesktop && typeof window.shopLedgerDesktop.savePdf === 'function') {
+    try {
+      const result = await window.shopLedgerDesktop.savePdf(html, x.no + '.pdf');
+      toast(result.saved ? 'PDF downloaded' : result.error || 'PDF download cancelled');
+    } catch (e) {
+      toast('PDF download failed');
+    }
+    return;
+  }
+
+  const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
+  const printWindow = window.open(url, '_blank');
+  if (!printWindow) {
+    URL.revokeObjectURL(url);
+    toast('Allow pop-ups to save this PDF');
+    return;
+  }
+  printWindow.addEventListener('load', () => {
+    URL.revokeObjectURL(url);
+    printWindow.focus();
+    printWindow.print();
+  }, { once: true });
+}
 const downloadInv = x => downloadDoc('sale', x);
 function docList(k) { return (k === 'sale' ? S.sales.map(x => ({ x, no: x.no, ts: x.ts, name: x.cust ? x.cust.n || '' : 'Walk-in customer', phone: x.cust ? x.cust.p || '' : '', total: x.total - (x.returnTotal || 0), due: x.total - (x.returnTotal || 0) - x.paid - (x.creditUsed || 0) + (x.returns || []).reduce((a, r) => a + r.refund, 0), cloud: x.cloud })) : k === 'buy' ? S.buys.map(x => ({ x, no: x.no, ts: x.ts, name: x.supplier, phone: '', total: x.total, due: x.total - x.paid })) : k === 'return' ? S.returns.map(x => ({ x, no: x.no, ts: x.ts, name: x.cust.n || '', phone: x.cust.p || '', total: x.total, due: 0 })) : S.pays.map(x => ({ x, no: x.no, ts: x.ts, name: x.name || x.party, phone: x.phone || '', total: x.amt, due: 0 }))).sort((a, b) => b.ts - a.ts) }
 const nameHit = (d, q) => { const t = q.trim().toLowerCase(); if (!t) return true; const dg = t.replace(/\D/g, ''); return (d.no || '').toLowerCase().includes(t) || !!(dg && (d.phone || '').replace(/\D/g, '').includes(dg)) || fz(d.name || '', q) < Infinity };

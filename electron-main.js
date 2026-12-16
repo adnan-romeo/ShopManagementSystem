@@ -138,6 +138,48 @@ ipcMain.handle('desktop:save-backup', async (event, payload) => {
   return { saved: true };
 });
 
+ipcMain.handle('desktop:save-pdf', async (event, payload) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) {
+    throw new Error('PDF download is not available.');
+  }
+  if (!payload || typeof payload.html !== 'string' || payload.html.length > 10 * 1024 * 1024) {
+    throw new Error('PDF contents are invalid or too large.');
+  }
+
+  const requestedName = path.basename(String(payload.fileName || 'invoice.pdf'));
+  const fileName = requestedName.toLowerCase().endsWith('.pdf')
+    ? requestedName
+    : requestedName.replace(/\.[^.]*$/, '') + '.pdf';
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: 'Save invoice as PDF',
+    defaultPath: path.join(app.getPath('downloads'), fileName),
+    filters: [{ name: 'PDF document', extensions: ['pdf'] }]
+  });
+  if (canceled || !filePath) return { saved: false, error: 'PDF save was canceled.' };
+
+  let pdfWindow;
+  try {
+    pdfWindow = new BrowserWindow({
+      show: false,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true
+      }
+    });
+    await pdfWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(payload.html));
+    const pdf = await pdfWindow.webContents.printToPDF({
+      pageSize: 'A4',
+      printBackground: true,
+      margins: { top: 0.4, bottom: 0.4, left: 0.4, right: 0.4 }
+    });
+    await fs.writeFile(filePath, pdf, { mode: 0o600 });
+    return { saved: true };
+  } finally {
+    if (pdfWindow && !pdfWindow.isDestroyed()) pdfWindow.destroy();
+  }
+});
+
 ipcMain.on('desktop:backup-complete', (event, saved) => {
   if (!mainWindow || event.sender !== mainWindow.webContents || !waitingForBackup) return;
   waitingForBackup = false;

@@ -15,6 +15,8 @@ Admins can create, activate, and deactivate field-manager accounts from the **Fi
 
 If a retailer accepts fewer items than an approved request, open **Invoices → Sales → Return items** on the invoice and enter only the quantities physically received back. Saving creates a linked credit note and stock movement, reduces the invoice's net sales and customer receivable, and adjusts report profit in the return period. If the customer has already paid, record any cash refunded; any remaining overpayment is shown as customer credit in **Accounts** and applied automatically to their next invoice. Returns cannot exceed the invoiced quantity minus previous returns.
 
+Use **Download** on an invoice to save it as a PDF in the desktop app. In a web browser, the print dialog opens; choose **Save as PDF**.
+
 ## Windows desktop app
 
 The Electron desktop app opens the deployed Shop Ledger site at `https://shopmanagementsystem-r6yo.onrender.com` and continues to use the existing cloud database and sign-in. It does not store a separate local copy of shop data. For local development, set `SHOP_LEDGER_URL=http://localhost:3000` before launching.

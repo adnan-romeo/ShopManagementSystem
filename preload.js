@@ -11,6 +11,9 @@ contextBridge.exposeInMainWorld('shopLedgerDesktop', {
   saveBackup(contents, fileName) {
     return ipcRenderer.invoke('desktop:save-backup', { contents, fileName });
   },
+  savePdf(html, fileName) {
+    return ipcRenderer.invoke('desktop:save-pdf', { html, fileName });
+  },
   backupComplete(saved) {
     ipcRenderer.send('desktop:backup-complete', Boolean(saved));
   },
