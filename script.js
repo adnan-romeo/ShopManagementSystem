@@ -149,8 +149,13 @@ function invHTML(x) {
   <div class="it"><div><span>Subtotal</span><span>${TK(sub)}</span></div><div><span>Discount</span><span>${TK(x.disc)}</span></div><div><span>Original invoice total</span><span>${TK(x.total)}</span></div>${returnTotal ? `<div><span>Returns / credit notes</span><span>−${TK(returnTotal)}</span></div>` : ''}<div class="g"><span>Net amount</span><span>${TK(netTotal)}</span></div><div><span>Paid at sale</span><span>${TK(x.paid)}</span></div>${creditUsed ? `<div><span>Customer credit applied</span><span>${TK(creditUsed)}</span></div>` : ''}${refundTotal ? `<div><span>Cash refunded</span><span>−${TK(refundTotal)}</span></div>` : ''}${netTotal > netPaid ? `<div style="color:#d6455d;font-weight:700"><span>Balance before later collections</span><span>${TK(netTotal - netPaid)}</span></div>` : netPaid > netTotal ? `<div style="color:#16845b;font-weight:700"><span>Customer credit</span><span>${TK(netPaid - netTotal)}</span></div>` : ''}</div><div class="ft">Thank you for shopping with us.</div></div>`
 }
 async function saveFile(name, data) {
-  if (!DL) return toast('Downloads are not available in this view');
-  try { await DL.save({ filename: name, data }) } catch (e) { toast(e && e.code === 'declined' ? 'Download cancelled' : 'Download failed') }
+  try {
+    if (DL) return await DL.save({ filename: name, data });
+    const type = name.toLowerCase().endsWith('.csv') ? 'text/csv;charset=utf-8' : 'text/html;charset=utf-8';
+    const url = URL.createObjectURL(new Blob([data], { type })), link = document.createElement('a');
+    link.href = url; link.download = name; document.body.appendChild(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) { toast(e && e.code === 'declined' ? 'Download cancelled' : 'Download failed') }
 }
 async function push(x) { if (!DB) return false; try { await DB.doc('invoices/' + x.id).set(JSON.parse(JSON.stringify(x))); x.cloud = true; save(); return true } catch (e) { return false } }
 const findDoc = (k, id) => (k === 'sale' ? S.sales : k === 'buy' ? S.buys : k === 'return' ? S.returns : S.pays).find(x => x.id === id);
