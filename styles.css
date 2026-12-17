@@ -30,6 +30,7 @@ td{padding:11px 10px;border-bottom:1px solid var(--ln);white-space:nowrap}tr:las
 .pick{display:flex;justify-content:space-between;align-items:center;width:100%;padding:11px 12px;margin-bottom:6px;background:#fff;border:1px solid var(--ln);border-radius:12px;color:var(--ink);font:inherit;cursor:pointer;text-align:left}
 .pick:hover{border-color:var(--ac);background:var(--acs)}.pick small{color:var(--mut);display:block}
 .product-menu{margin-top:8px;max-height:320px;overflow:auto;border:1px solid var(--ln);border-radius:12px;background:#fff;box-shadow:var(--sh)}
+.product-picker-toggle{width:100%;margin-top:8px;text-align:left}
 .product-option{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 12px;border-bottom:1px solid var(--ln)}
 .product-option:last-child{border-bottom:0}.product-option b,.product-option small{display:block}.product-option small{color:var(--mut);font-size:12px}.product-option .btn{flex:none;padding:8px 14px}.product-empty{margin:0;padding:12px}
 .tot{display:flex;justify-content:space-between;align-items:baseline;font-size:28px;font-weight:800;letter-spacing:-1px;margin:14px 0}
