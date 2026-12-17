@@ -97,7 +97,7 @@ const BACKUP_COLUMNS = {
   sales_return_items: ['id', 'return_id', 'sale_item_id', 'product_id', 'name', 'unit', 'qty', 'price', 'cost', 'gross_amount'],
   payments: ['id', 'no', 'kind', 'party_id', 'party_name', 'party_phone', 'amount', 'method', 'note', 'created_at'],
   expenses: ['id', 'category', 'amount', 'note', 'created_at'],
-  orders: ['id', 'no', 'status', 'customer_name', 'customer_phone', 'customer_address', 'agent_id', 'agent_name', 'sale_id', 'sale_no', 'created_at'],
+  orders: ['id', 'no', 'status', 'customer_name', 'customer_phone', 'customer_address', 'discount', 'agent_id', 'agent_name', 'sale_id', 'sale_no', 'created_at'],
   order_items: ['id', 'order_id', 'product_id', 'name', 'unit', 'qty', 'price'],
   doc_counters: ['key', 'prefix', 'last_number']
 };
@@ -259,17 +259,25 @@ app.post('/api/field/orders', requireAuth, requireRole('order_taker'), async (re
     requirePhone(req.body.customer_phone);
     if (!Array.isArray(req.body.items) || !req.body.items.length) throw new Error('Order items are required');
     const order = await db.transaction(async database => {
-      const no = await nextNumber('REQ', 'REQUEST', database);
-      const id = uuid();
-      await database.prepare(`INSERT INTO orders(id,no,status,customer_name,customer_phone,customer_address,agent_id,agent_name,created_at)
-        VALUES (?,?,?,?,?,?,?,?,?)`).run(id, no, 'pending', req.body.customer_name, req.body.customer_phone,
-        req.body.customer_address || null, req.authUser.order_taker_id, req.authUser.display_name, Date.now());
-      const itemStmt = database.prepare('INSERT INTO order_items(id,order_id,product_id,name,unit,qty,price) VALUES (?,?,?,?,?,?,?)');
+      let subtotal = 0;
+      const items = [];
       for (const item of req.body.items) {
         const product = await database.prepare('SELECT * FROM products WHERE id=? AND removed=0').get(item.product_id);
         if (!product) throw new Error(`Product not found: ${item.product_id}`);
-        await itemStmt.run(uuid(), id, product.id, product.name, product.unit,
-          roundQty(item.qty, product.unit), product.sell_price);
+        const qty = roundQty(item.qty, product.unit);
+        subtotal += Math.round(quantityForMoney(qty, product.unit) * product.sell_price);
+        items.push({ product, qty });
+      }
+      const discount = integerMoney(req.body.discount || 0);
+      if (discount < 0 || discount > subtotal) throw new Error('Discount must be between 0 and the order subtotal');
+      const no = await nextNumber('REQ', 'REQUEST', database);
+      const id = uuid();
+      await database.prepare(`INSERT INTO orders(id,no,status,customer_name,customer_phone,customer_address,discount,agent_id,agent_name,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?)`).run(id, no, 'pending', req.body.customer_name, req.body.customer_phone,
+        req.body.customer_address || null, discount, req.authUser.order_taker_id, req.authUser.display_name, Date.now());
+      const itemStmt = database.prepare('INSERT INTO order_items(id,order_id,product_id,name,unit,qty,price) VALUES (?,?,?,?,?,?,?)');
+      for (const { product, qty } of items) {
+        await itemStmt.run(uuid(), id, product.id, product.name, product.unit, qty, product.sell_price);
       }
       return database.prepare('SELECT * FROM orders WHERE id=?').get(id);
     });
@@ -299,6 +307,9 @@ app.post('/api/backup/restore', async (req, res) => {
     backup.data.sales_return_items = backup.data.sales_return_items || [];
     for (const row of Array.isArray(backup.data.sales) ? backup.data.sales : []) {
       if (row && typeof row === 'object' && !Object.prototype.hasOwnProperty.call(row, 'credit_used')) row.credit_used = 0;
+    }
+    for (const row of Array.isArray(backup.data.orders) ? backup.data.orders : []) {
+      if (row && typeof row === 'object' && !Object.prototype.hasOwnProperty.call(row, 'discount')) row.discount = 0;
     }
     for (const [table, columns] of Object.entries(BACKUP_COLUMNS)) {
       if (!Array.isArray(backup.data[table])) {
@@ -341,7 +352,9 @@ app.get('/api/field/orders', requireRole('order_taker'), async (req, res, next) 
       return {
         id: order.id, no: order.no, ts: order.created_at, status: order.status,
         cust: { n: order.customer_name, p: order.customer_phone || '', a: order.customer_address || '' },
-        agentId: order.agent_id || '', agent: order.agent_name || '', saleNo: order.sale_no || '', items
+        agentId: order.agent_id || '', agent: order.agent_name || '', saleNo: order.sale_no || '',
+        disc: order.discount || 0,
+        total: items.reduce((sum, item) => sum + Math.round(item.qty * item.price), 0) - (order.discount || 0), items
       };
     }));
     res.json(orders);
@@ -405,7 +418,8 @@ app.get('/api/field-managers/:id/orders', requireRole('admin'), async (req, res,
         id: order.id, no: order.no, ts: order.created_at, status: order.status,
         cust: { n: order.customer_name, p: order.customer_phone || '', a: order.customer_address || '' },
         agentId: order.agent_id || '', agent: order.agent_name || '', saleNo: order.sale_no || '',
-        total: items.reduce((sum, item) => sum + Math.round(item.qty * item.price), 0), items
+        disc: order.discount || 0,
+        total: items.reduce((sum, item) => sum + Math.round(item.qty * item.price), 0) - (order.discount || 0), items
       };
     }));
     res.json(orders);
@@ -648,16 +662,19 @@ app.post('/api/orders/:id/confirm', async (req, res) => {
       const row = await database.prepare('SELECT unit FROM products WHERE id=?').get(item.product_id);
       subtotal += Math.round(quantityForMoney(item.qty, row.unit) * item.price);
     }
+    const discount = order.discount || 0;
+    if (discount < 0 || discount > subtotal) throw new Error('The order discount exceeds the updated subtotal');
+    const total = subtotal - discount;
     const requestedPaid = integerMoney(req.body.paid || 0);
     if (requestedPaid < 0) throw new Error('Received amount cannot be negative');
     const saleId = uuid();
     const saleNo = await nextNumber('INV', 'INVOICE', database);
-    const creditUsed = Math.min(Math.max(0, -await customerAccountDue(database, order.customer_name, order.customer_phone)), subtotal);
-    if (requestedPaid > subtotal - creditUsed) throw new Error('Received amount exceeds the balance after customer credit');
+    const creditUsed = Math.min(Math.max(0, -await customerAccountDue(database, order.customer_name, order.customer_phone)), total);
+    if (requestedPaid > total - creditUsed) throw new Error('Received amount exceeds the balance after customer credit');
     const paid = requestedPaid;
     await database.prepare(`INSERT INTO sales(id,no,customer_name,customer_phone,customer_address,total,paid,credit_used,discount,payment_method,agent_id,agent_name,request_no,created_at)
       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(saleId, saleNo, order.customer_name, order.customer_phone, order.customer_address,
-      subtotal, paid, creditUsed, 0, req.body.payment_method || 'Cash', order.agent_id, order.agent_name, order.no, Date.now());
+      total, paid, creditUsed, discount, req.body.payment_method || 'Cash', order.agent_id, order.agent_name, order.no, Date.now());
     const saleItem = database.prepare('INSERT INTO sale_items(id,sale_id,product_id,name,unit,qty,price,cost) VALUES (?,?,?,?,?,?,?,?)');
     const move = database.prepare('INSERT INTO stock_movements(id,product_id,qty,type,reference,created_at) VALUES (?,?,?,?,?,?)');
     for (const row of rows) {
@@ -822,7 +839,7 @@ app.get('/api/state', async (req, res) => {
   const orderRows = await db.prepare('SELECT * FROM orders ORDER BY created_at DESC').all();
   const orders = await Promise.all(orderRows.map(async o => ({
     id:o.id,no:o.no,ts:o.created_at,status:o.status,cust:{n:o.customer_name,p:o.customer_phone||'',a:o.customer_address||''},
-    agentId:o.agent_id||'',agent:o.agent_name||'',saleNo:o.sale_no||'',
+    agentId:o.agent_id||'',agent:o.agent_name||'',saleNo:o.sale_no||'',disc:o.discount||0,
     items:(await db.prepare('SELECT product_id AS pid,name,unit,qty,price FROM order_items WHERE order_id=?').all(o.id))
       .map(i => ({...i, qty:frontQty(i.qty,i.unit)}))
   })));

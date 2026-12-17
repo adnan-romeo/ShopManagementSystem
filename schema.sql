@@ -132,12 +132,14 @@ CREATE TABLE IF NOT EXISTS orders (
   customer_name TEXT NOT NULL,
   customer_phone TEXT,
   customer_address TEXT,
+  discount INTEGER NOT NULL DEFAULT 0,
   agent_id TEXT,
   agent_name TEXT,
   sale_id TEXT REFERENCES sales(id),
   sale_no TEXT,
   created_at BIGINT NOT NULL
 );
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS discount INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS orders_agent_created_idx ON orders(agent_id, created_at DESC);
 CREATE TABLE IF NOT EXISTS order_items (
   id TEXT PRIMARY KEY,

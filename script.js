@@ -8,8 +8,8 @@ const ymd = t => { const d = new Date(t); return d.getFullYear() + '-' + pad(d.g
 const FIELD = location.hash === '#field', KEY = 'shop-ledger-v6', UNITS = ['kg', 'litre', 'piece', 'dozen', 'pack'], DEC = ['kg', 'litre'];
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const step = u => DEC.includes(u) ? '0.01' : '1';
-let S, cart = [], tab = 'sell', q = '', qi = '', acct = 'rec', ah = 'out', dk = 'sale', xmode = 'day', qa = '', lang = 'en', otm = 'rev', cu = { p: '', n: '', a: '' }, DB = null, DL = null, mode = 'day', now = ymd(Date.now()), rp = { day: now, month: now.slice(0, 7), year: now.slice(0, 4) }, backupFile = null, reqDate = '', salesDate = '', desktopExitPending = false;
-let fieldManagers = [], managerHistoryFor = '', managerHistory = null, managerLoading = false, managerError = '', returnSubmitting = false;
+let S, cart = [], tab = 'sell', qi = '', acct = 'rec', ah = 'out', dk = 'sale', xmode = 'day', qa = '', lang = 'en', otm = 'rev', cu = { p: '', n: '', a: '' }, DB = null, DL = null, mode = 'day', now = ymd(Date.now()), rp = { day: now, month: now.slice(0, 7), year: now.slice(0, 4) }, backupFile = null, reqDate = '', salesDate = '', desktopExitPending = false;
+let fieldManagers = [], managerHistoryFor = '', managerHistory = null, managerLoading = false, managerError = '', returnSubmitting = false, fieldDiscount = 0;
 
 function mv(pid, qty, type, ref, ts) { S.moves.push({ id: uid(), pid, qty, type, ref, ts: ts || Date.now() }) }
 function emptyState() { return { products: [], moves: [], sales: [], returns: [], exps: [], buys: [], pays: [], orders: [], seq: 0, seqB: 0, seqP: 0 } }
@@ -54,11 +54,10 @@ const TABS = { sell: 'Sell', req: 'Sell requests', inv: 'Invoices', stock: 'Stoc
 const unitOpts = u => UNITS.map(x => `<option ${x === u ? 'selected' : ''}>${x}</option>`).join('');
 
 function viewSell() {
-  const list = srch(live(), q);
   const sub = cart.reduce((a, c) => a + Math.round(c.qty * c.price), 0);
-  return `<h1>Sell</h1><p class="sub">Search an item, add it to the bill, and complete the sale.</p><div class="grid"><div class="card"><input id="q" placeholder="Search items…" value="${esc(q)}">
-  ${q && list.length && list.every(p => !(p.name + ' ' + (p.bn || '')).toLowerCase().includes(q.trim().toLowerCase())) ? `<p class="st"><i>Closest matches</i> “${esc(q)}”</p>` : ''}<div style="margin-top:12px">${list.map(p => { const s = stock(p.id); return `<button class="pick" data-add="${p.id}"><span>${esc(pn(p))}<small>${TK(p.sell)} per ${p.unit}</small></span><span class="tag ${s <= p.reorder ? 'wr' : 'ok'}">${s} ${p.unit} left</span></button>` }).join('') || '<p class="st">No match. Add the product on the Stock page.</p>'}</div></div>
-  <div class="card"><h2>Customer</h2><div class="f"><div><label>Phone number</label><input id="cp" type="tel" inputmode="numeric" pattern="[0-9]{11}" minlength="11" maxlength="11" list="cl" value="${esc(cu.p)}" placeholder="01XXXXXXXXX" title="Enter exactly 11 digits"></div><div><label>Customer name</label><input id="cn" value="${esc(cu.n)}"></div><div style="grid-column:1/-1"><label>Address (optional)</label><input id="ca" value="${esc(cu.a)}"></div></div><datalist id="cl">${phones().map(p => `<option value="${esc(p)}">`).join('')}</datalist><h2 style="margin:20px 0 14px">Current bill</h2>${cart.length ? `<table>${cart.map((c, i) => `<tr><td>${esc(pn(prod(c.pid)))}<div class="st">${TK(c.price)} per ${c.unit}</div></td><td><input class="q" type="number" min="0" step="${step(c.unit)}" value="${c.qty}" data-qty="${i}"></td><td class="n">${TK(Math.round(c.qty * c.price))}</td><td><button class="btn g" data-rm="${i}" aria-label="Remove">✕</button></td></tr>`).join('')}</table>` : '<p class="st">Your bill is empty. Pick an item on the left.</p>'}
+  return `<h1>Sell</h1><p class="sub">Add products to the bill, then complete the sale.</p><div class="grid sell-layout"><div class="card sell-products"><h2>Add product</h2><label for="sell-product">Product</label><select id="sell-product">${live().map(p => `<option value="${esc(p.id)}">${esc(pn(p))} · ${TK(p.sell)} / ${p.unit} · ${stock(p.id)} in stock</option>`).join('')}</select>
+  <button class="btn" type="button" style="width:100%;margin-top:10px" data-act="add-sale-product" ${live().length ? '' : 'disabled'}>Add to bill</button><p class="st">Select a product and tap Add to bill.</p></div>
+  <div class="card sell-bill"><h2>Customer</h2><div class="f"><div><label>Phone number</label><input id="cp" type="tel" inputmode="numeric" pattern="[0-9]{11}" minlength="11" maxlength="11" list="cl" value="${esc(cu.p)}" placeholder="01XXXXXXXXX" title="Enter exactly 11 digits"></div><div><label>Customer name</label><input id="cn" value="${esc(cu.n)}"></div><div style="grid-column:1/-1"><label>Address (optional)</label><input id="ca" value="${esc(cu.a)}"></div></div><datalist id="cl">${phones().map(p => `<option value="${esc(p)}">`).join('')}</datalist><h2 style="margin:20px 0 14px">Current bill</h2>${cart.length ? `<table>${cart.map((c, i) => `<tr><td>${esc(pn(prod(c.pid)))}<div class="st">${TK(c.price)} per ${c.unit}</div></td><td><input class="q" type="number" min="0" step="${step(c.unit)}" value="${c.qty}" data-qty="${i}"></td><td class="n">${TK(Math.round(c.qty * c.price))}</td><td><button class="btn g" data-rm="${i}" aria-label="Remove">✕</button></td></tr>`).join('')}</table>` : '<p class="st">Your bill is empty. Add a product below.</p>'}
   <div class="f" style="margin-top:14px"><div><label>Discount (৳)</label><input id="disc" type="number" min="0"></div><div><label>Received now (৳)</label><div style="display:flex;gap:6px"><input id="rcv" type="number" min="0" placeholder="Blank = 0"><button class="btn g" type="button" data-act="fullrcv">Full</button></div></div><div><label>Payment method</label><select id="pay"><option>Cash</option><option>Card</option><option>bKash</option></select></div></div>
   <div class="tot"><span>Total</span><span id="total">${TK(sub)}</span></div><p class="st" id="due" style="margin:-8px 0 12px"></p><button class="btn" style="width:100%" data-act="checkout" ${cart.length ? '' : 'disabled'}>Complete sale</button></div></div>`
 }
@@ -73,8 +72,8 @@ function viewStock() {
   <p class="st" id="bh">Total = quantity × cost per unit. Anything not paid now is added to what you owe the supplier. A blank amount counts as 0.</p><button class="btn" data-act="buy">Add to stock</button></div>
   <div class="card"><h2>Add a new product</h2><div class="f"><div><label>Name</label><input id="pn"></div><div><label>Bangla name (optional)</label><input id="pb"></div><div><label>Unit</label><select id="pu">${unitOpts('kg')}</select></div><div><label>Sell price per unit (৳)</label><input id="ps" type="number" min="0" step="0.01"></div><div><label>Cost per unit (৳)</label><input id="pc" type="number" min="0" step="0.01"></div><div><label>Reorder level</label><input id="pr" type="number" min="0" value="5"></div><div><label>Opening quantity</label><input id="po" type="number" min="0" value="0" step="0.01"></div></div>
   <p></p><button class="btn" data-act="addprod">Add product</button></div></div>
-  <div class="card wrap"><h2>Products</h2><table><tr><th>Item</th><th>Unit</th><th class="n">Cost / unit</th><th class="n">Sell / unit</th><th class="n">Profit / unit</th><th class="n">In stock</th><th class="n">Stock value</th><th></th><th></th></tr>
-  ${live().map(p => { const s = stock(p.id), m = p.sell - p.cost; return `<tr><td>${esc(pn(p))}</td><td>${p.unit}</td><td class="n">${TK(p.cost)}</td><td class="n"><input class="q" type="number" step="0.01" value="${p.sell / 100}" data-price="${p.id}"></td><td class="n ${m >= 0 ? 'pos' : 'neg'}">${TK(m)}</td><td class="n">${s}</td><td class="n">${TK(Math.round(s * p.cost))}</td><td>${s <= p.reorder ? '<span class="tag wr">Reorder</span>' : '<span class="tag ok">OK</span>'}</td><td><button class="btn g" data-act="rmprod" data-id="${p.id}">Remove</button></td></tr>` }).join('')}</table></div>
+  <div class="card wrap"><h2>Products</h2><table><tr><th>Item</th><th>Unit</th><th class="n">Cost / unit</th><th class="n">Sell / unit</th><th class="n">Profit / unit</th><th class="n">In stock</th><th class="n">Stock value</th><th>Status</th><th>Actions</th></tr>
+  ${live().map(p => { const s = stock(p.id), m = p.sell - p.cost; return `<tr><td>${esc(pn(p))}</td><td>${p.unit}</td><td class="n">${TK(p.cost)}</td><td class="n"><input class="q" type="number" step="0.01" value="${p.sell / 100}" data-price="${p.id}"></td><td class="n ${m >= 0 ? 'pos' : 'neg'}">${TK(m)}</td><td class="n">${s}</td><td class="n">${TK(Math.round(s * p.cost))}</td><td>${s <= p.reorder ? '<span class="tag wr">Reorder</span>' : '<span class="tag ok">OK</span>'}</td><td><button class="btn g" data-act="editprod" data-id="${esc(p.id)}">Edit</button> <button class="btn g" data-act="rmprod" data-id="${esc(p.id)}">Remove</button></td></tr>` }).join('')}</table></div>
   <div class="card wrap"><h2>Recent stock movements</h2><table><tr><th>Date</th><th>Item</th><th>Type</th><th class="n">Quantity</th><th>Note</th></tr>${hist.map(m => `<tr><td>${new Date(m.ts).toLocaleDateString()}</td><td>${esc(prod(m.pid)?.name || '')}</td><td>${m.type}</td><td class="n ${m.qty < 0 ? 'neg' : 'pos'}">${m.qty > 0 ? '+' : ''}${m.qty}</td><td>${esc(m.ref || '')}</td></tr>`).join('')}</table></div>${S.products.some(p => p.gone) ? `<div class="card"><h2>Removed products</h2>${S.products.filter(p => p.gone).map(p => `<div class="rt" style="margin:0 0 8px"><span>${esc(p.name)}</span><button class="btn g" data-act="restore" data-id="${p.id}">Restore</button></div>`).join('')}</div>` : ''}`
 }
 
@@ -142,7 +141,7 @@ function invHTML(x) {
   const c = x.cust || {}, sub = x.items.reduce((a, i) => a + Math.round(i.qty * i.price), 0);
   const returnTotal = x.returnTotal || 0, refundTotal = (x.returns || []).reduce((a, r) => a + r.refund, 0);
   const creditUsed = x.creditUsed || 0, netTotal = x.total - returnTotal, netPaid = x.paid + creditUsed - refundTotal;
-  return `<div class="inv"><div class="ih"><div><b style="font-size:20px">মেসার্স মায়া ট্রেডার্স</b><br>খরনা বাজার, শাজাহানপুর, বগুড়া<br>Tel: 01710300233</div><div style="text-align:right"><b>${x.no}</b><br>${new Date(x.ts).toLocaleString()}<br>Payment: ${esc(x.pay)}</div></div>
+  return `<div class="inv"><div class="ih"><div><b style="font-size:20px">মেসার্স মায়া ট্রেডার্স</b><br>খরনা বাজার, শাজাহানপুর, বগুড়া<br>Tel: 01614740166</div><div style="text-align:right"><b>${x.no}</b><br>${new Date(x.ts).toLocaleString()}<br>Payment: ${esc(x.pay)}</div></div>
   <div><b>Bill to</b><br>${esc(c.n || 'Walk-in customer')}${c.p ? '<br>' + esc(c.p) : ''}${c.a ? '<br>' + esc(c.a) : ''}</div>
   <table><tr><th>Item</th><th class="n">Qty</th><th class="n">Unit price</th><th class="n">Amount</th></tr>${x.items.map(i => `<tr><td>${esc(i.name)}</td><td class="n">${i.qty} ${i.unit}</td><td class="n">${TK(i.price)}</td><td class="n">${TK(Math.round(i.qty * i.price))}</td></tr>`).join('')}</table>
   ${x.returns && x.returns.length ? `<table><tr><th>Credit note</th><th>Date</th><th class="n">Returned value</th><th class="n">Cash refunded</th></tr>${x.returns.map(r => `<tr><td>${esc(r.no)}</td><td>${new Date(r.ts).toLocaleDateString()}</td><td class="n">−${TK(r.total)}</td><td class="n">${TK(r.refund)}</td></tr>`).join('')}</table>` : ''}
@@ -160,7 +159,7 @@ async function saveFile(name, data) {
 async function push(x) { if (!DB) return false; try { await DB.doc('invoices/' + x.id).set(JSON.parse(JSON.stringify(x))); x.cloud = true; save(); return true } catch (e) { return false } }
 const findDoc = (k, id) => (k === 'sale' ? S.sales : k === 'buy' ? S.buys : k === 'return' ? S.returns : S.pays).find(x => x.id === id);
 function docHTML(k, x) {
-  const head = t => `<div class="inv"><div class="ih"><div><b style="font-size:20px">মেসার্স মায়া ট্রেডার্স</b><br>খরনা বাজার, শাজাহানপুর, বগুড়া<br>Tel: 01710300233</div><div style="text-align:right"><b>${x.no}</b><br>${new Date(x.ts).toLocaleString()}<br><b>${t}</b></div></div>`;
+  const head = t => `<div class="inv"><div class="ih"><div><b style="font-size:20px">মেসার্স মায়া ট্রেডার্স</b><br>খরনা বাজার, শাজাহানপুর, বগুড়া<br>Tel: 01614740166</div><div style="text-align:right"><b>${x.no}</b><br>${new Date(x.ts).toLocaleString()}<br><b>${t}</b></div></div>`;
   if (k === 'return') return head('Sales return / credit note') + `<div><b>Customer</b><br>${esc(x.cust.n || 'Walk-in customer')}${x.cust.p ? '<br>' + esc(x.cust.p) : ''}<br>Original invoice: ${esc(x.saleNo)}</div><table><tr><th>Item</th><th class="n">Qty returned</th><th class="n">Unit price</th><th class="n">Value before discount</th></tr>${x.items.map(i => `<tr><td>${esc(i.name)}</td><td class="n">${i.qty} ${i.unit}</td><td class="n">${TK(i.price)}</td><td class="n">${TK(i.grossAmount)}</td></tr>`).join('')}</table><div class="it"><div class="g"><span>Invoice credit</span><span>${TK(x.total)}</span></div><div><span>Cash refunded</span><span>${TK(x.refund)}</span></div></div>${x.note ? `<p>Note: ${esc(x.note)}</p>` : ''}<div class="ft">Returned items have been added back to stock.</div></div>`;
   if (k === 'buy') return head('Purchase bill') + `<div><b>Supplier</b><br>${esc(x.supplier)}</div><table><tr><th>Item</th><th class="n">Qty</th><th class="n">Unit cost</th><th class="n">Amount</th></tr><tr><td>${esc(x.name)}</td><td class="n">${x.qty} ${x.unit}</td><td class="n">${TK(x.unitCost)}</td><td class="n">${TK(x.total)}</td></tr></table><div class="it"><div class="g"><span>Total</span><span>${TK(x.total)}</span></div><div><span>Paid</span><span>${TK(x.paid)}</span></div>${x.total > x.paid ? `<div style="color:#d6455d;font-weight:700"><span>Balance due</span><span>${TK(x.total - x.paid)}</span></div>` : ''}</div></div>`;
   return head(x.kind === 'rec' ? 'Payment receipt' : 'Payment voucher') + `<div><b>${x.kind === 'rec' ? 'Received from' : 'Paid to'}</b><br>${esc(x.name || x.party)}${x.phone ? '<br>' + esc(x.phone) : ''}</div><table><tr><th>Method</th><th>Note</th><th class="n">Amount</th></tr><tr><td>${esc(x.method)}</td><td>${esc(x.note || '')}</td><td class="n">${TK(x.amt)}</td></tr></table><div class="ft">Thank you.</div></div>`
@@ -211,6 +210,10 @@ function showReturnForm(s) {
   $('#modal').innerHTML = `<div class="ov"><div class="md"><div class="mt"><h2>Return items · ${esc(s.no)}</h2><button class="btn g" data-act="close">Cancel</button></div><p class="st">Enter only the quantity physically received back. It will be added to stock and credited against this invoice. Any extra payment remains as customer credit unless refunded below.</p>${s.cust ? '' : '<p class="st neg">This walk-in invoice has no customer account, so refund the full return credit in cash.</p>'}<div class="wrap"><table><tr><th>Item</th><th class="n">Sold</th><th class="n">Returned</th><th>Return now</th></tr>${items.map(i => `<tr><td>${esc(i.name)}<div class="st">${TK(i.price)} per ${i.unit}</div></td><td class="n">${i.qty} ${i.unit}</td><td class="n">${i.returned || 0} ${i.unit}</td><td><input type="number" min="0" max="${i.qty - (i.returned || 0)}" step="${step(i.unit)}" value="0" data-return-item="${i.id}"></td></tr>`).join('')}</table></div><div class="f" style="margin-top:14px"><div><label for="return-refund">Cash refunded now (৳)</label><input id="return-refund" type="number" min="0" step="0.01" value="0"></div><div><label for="return-note">Reason / note (optional)</label><input id="return-note"></div></div><p class="st">Refunds are limited to the customer's available credit after this return.</p><button class="btn" data-act="submit-return" data-id="${s.id}">Save return and update stock</button></div></div>`;
   applyLang($('#modal'));
 }
+function showProductEdit(p) {
+  $('#modal').innerHTML = `<div class="ov"><div class="md" style="max-width:420px"><h2>Edit product</h2><label for="edit-prod-name">Name</label><input id="edit-prod-name" value="${esc(p.name)}"><label for="edit-prod-cost" style="margin-top:12px">Cost per unit (৳)</label><input id="edit-prod-cost" type="number" min="0" step="0.01" value="${(p.cost / 100).toFixed(2)}"><p style="margin-bottom:0"><button class="btn" data-act="saveprod" data-id="${esc(p.id)}">Save changes</button> <button class="btn g" data-act="close">Cancel</button></p></div></div>`;
+  applyLang($('#modal'));
+}
 const cloud = (c, o) => { if (DB) try { DB.doc(c + '/' + o.id).set(JSON.parse(JSON.stringify(o))).catch(() => { }) } catch (e) { } };
 function customerCredit(name, phone) { const party = parties('rec').find(r => phone ? r.p === phone : r.n === name); return party ? party.credit : 0 }
 function sumUp() {
@@ -219,6 +222,13 @@ function sumUp() {
   $('#total').textContent = TK(t);
   $('#due').textContent = (credit ? 'Customer credit applied ' + TK(credit) + '. ' : '') +
     (t > credit + paid ? 'Customer owes ' + TK(t - credit - paid) + ' (goes to Accounts)' : '');
+}
+function sumFieldUp() {
+  const subtotal = fcart.reduce((sum, item) => sum + Math.round(item.qty * item.price), 0);
+  const total = subtotal - Math.min(fieldDiscount, subtotal), subtotalNode = $('#fsubtotal'), totalNode = $('#ftotal'), discountNode = $('#fdiscount-value');
+  if (subtotalNode) subtotalNode.textContent = TK(subtotal);
+  if (totalNode) totalNode.textContent = TK(total);
+  if (discountNode) discountNode.textContent = TK(Math.min(fieldDiscount, subtotal));
 }
 function paymentMatchesParty(payment, party, kind) { return kind === 'rec' ? (payment.phone ? payment.phone === party.p : payment.party === party.n) : payment.party === party.n }
 function parties(kind) {
@@ -300,6 +310,8 @@ Address (optional)|ঠিকানা (ঐচ্ছিক)
 Address|ঠিকানা
 Current bill|বর্তমান বিল
 Discount (৳)|ছাড় (৳)
+Discount|ছাড়
+Subtotal|উপমোট
 Received now (৳)|এখন পাওয়া (৳)
 Payment method|পেমেন্ট পদ্ধতি
 Cash|নগদ
@@ -330,6 +342,19 @@ Sell price per unit (৳)|প্রতি ইউনিট বিক্রয়�
 Reorder level|পুনঃক্রয়ের সীমা
 Opening quantity|শুরুর পরিমাণ
 Add product|পণ্য যোগ করুন
+Add to bill|বিলে যোগ করুন
+Add to request|অনুরোধে যোগ করুন
+Select a product and tap Add to bill.|পণ্য নির্বাচন করে বিলে যোগ করুন চাপুন।
+Select a product and tap Add to request.|পণ্য নির্বাচন করে অনুরোধে যোগ করুন চাপুন।
+Your bill is empty. Add a product below.|আপনার বিল খালি। নিচে পণ্য যোগ করুন।
+Add products to start the request.|অনুরোধ শুরু করতে পণ্য যোগ করুন।
+Edit product|পণ্য সম্পাদনা
+Edit|সম্পাদনা
+Actions|কার্যক্রম
+Save changes|পরিবর্তন সংরক্ষণ
+Product updated|পণ্য আপডেট হয়েছে
+Enter a product name|পণ্যের নাম লিখুন
+Enter a valid product cost|পণ্যের সঠিক খরচ লিখুন
 Item|পণ্য
 Cost / unit|খরচ / ইউনিট
 Sell / unit|বিক্রয় / ইউনিট
@@ -493,7 +518,6 @@ function fz(text, q) {
     if (best > thr) return Infinity; tot += best
   } return tot
 }
-const srch = (list, q, key = p => p.name + ' ' + (p.bn || '')) => q.trim() ? list.map(p => [fz(key(p), q), p]).filter(x => x[0] < Infinity).sort((a, b) => a[0] - b[0]).map(x => x[1]) : list;
 /* press-and-hold confirmation */
 function holdConfirm(title, html, label, ok) {
   $('#hold').innerHTML = `<div class="ov" style="z-index:40"><div class="md" style="max-width:440px"><h2>${title}</h2>${html}<button class="hb" id="hb"><i></i><span>${label}</span></button><p class="st" style="text-align:center">Press and hold the button to confirm</p><button class="btn g" style="width:100%" data-act="hcancel">Cancel</button></div></div>`;
@@ -529,7 +553,7 @@ function onOrders(list) {
   if (FIELD) { FIELD_ORDERS = list; renderField(); return }
   let n = 0; list.forEach(o => { if (!S.orders.some(x => x.id === o.id)) { S.orders.push(o); n++ } }); if (n) { save(); if (tab === 'req') render(); else { $('#nav').innerHTML && render() } if (!LOCKED) toast(n + ' new sell request' + (n > 1 ? 's' : '')) }
 }
-function reqLines(o) { return o.items.map(i => { const p = prod(i.pid), price = p && !p.gone ? p.sell : i.price; return { pid: i.pid, name: i.name, unit: i.unit, qty: i.qty, price, cost: p ? p.cost : 0, line: Math.round(i.qty * price), ok: !!p && !p.gone && stock(i.pid) >= i.qty } }) }
+function reqLines(o) { return o.items.map(i => { const p = prod(i.pid), price = i.price; return { pid: i.pid, name: i.name, unit: i.unit, qty: i.qty, price, cost: p ? p.cost : 0, line: Math.round(i.qty * price), ok: !!p && !p.gone && stock(i.pid) >= i.qty } }) }
 function viewReq() {
   const matching = [...S.orders].filter(o => !reqDate || ymd(o.ts) === reqDate).sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1) || b.ts - a.ts);
   const list = reqDate ? matching : matching.slice(0, 30), link = location.href.split('#')[0] + '#field';
@@ -537,10 +561,10 @@ function viewReq() {
   <div class="card"><h2>Field app link</h2><input readonly value="${esc(link)}" onfocus="this.select()"><p class="st">Share this link with your order takers. They need access to this page. Stock and prices update here automatically.</p></div>
   <div class="rt"><label for="request-date">Requests date</label><input id="request-date" type="date" value="${reqDate}">${reqDate ? '<button class="btn g" data-act="request-date-clear">Show all dates</button>' : ''}<span class="st">${reqDate ? list.length + ' matching request(s)' : matching.length > 30 ? 'Showing latest 30 of ' + matching.length + ' requests' : ''}</span></div>
   ${list.length ? list.map(o => {
-    const L = reqLines(o), tot = L.reduce((a, l) => a + l.line, 0); return `<div class="card wrap"><div class="rt" style="margin-bottom:8px"><b>${o.no}</b><span class="tag ${o.status === 'pending' ? 'wr' : o.status === 'confirmed' ? 'ok' : 'bd'}">${{ pending: 'Pending', confirmed: 'Confirmed', rejected: 'Rejected' }[o.status]}</span><span class="st">${new Date(o.ts).toLocaleString()}${o.agentId || o.agent ? ' · ' + esc((o.agentId || '') + (o.agent ? ' ' + o.agent : '')) : ''}</span></div>
+    const L = reqLines(o), subtotal = L.reduce((a, l) => a + l.line, 0), discount = Math.min(o.disc || 0, subtotal), tot = subtotal - discount; return `<div class="card wrap"><div class="rt" style="margin-bottom:8px"><b>${o.no}</b><span class="tag ${o.status === 'pending' ? 'wr' : o.status === 'confirmed' ? 'ok' : 'bd'}">${{ pending: 'Pending', confirmed: 'Confirmed', rejected: 'Rejected' }[o.status]}</span><span class="st">${new Date(o.ts).toLocaleString()}${o.agentId || o.agent ? ' · ' + esc((o.agentId || '') + (o.agent ? ' ' + o.agent : '')) : ''}</span></div>
   <p><b>${esc(o.cust.n)}</b> · ${esc(o.cust.p)}${o.cust.a ? ' · ' + esc(o.cust.a) : ''}</p>
   <table><tr><th>Item</th><th class="n">Qty</th><th class="n">Unit price</th><th class="n">Amount</th><th>Stock</th></tr>${L.map(l => `<tr><td>${esc(l.name)}</td><td class="n">${l.qty} ${l.unit}</td><td class="n">${TK(l.price)}</td><td class="n">${TK(l.line)}</td><td>${l.ok ? '<span class="tag ok">Available</span>' : '<span class="tag bd">Short</span>'}</td></tr>`).join('')}</table>
-  <div class="tot" style="font-size:20px"><span>Total</span><span>${TK(tot)}</span></div>${o.status === 'pending' ? `<button class="btn" data-act="reqok" data-id="${o.id}">Confirm sale</button> <button class="btn g" data-act="reqno" data-id="${o.id}">Reject</button>` : (o.saleNo ? `<span class="st">${o.saleNo}</span>` : '')}</div>`
+  <div class="st n">Subtotal ${TK(subtotal)} · Discount −${TK(discount)}</div><div class="tot" style="font-size:20px"><span>Total</span><span>${TK(tot)}</span></div>${o.status === 'pending' ? `<button class="btn" data-act="reqok" data-id="${o.id}">Confirm sale</button> <button class="btn g" data-act="reqno" data-id="${o.id}">Reject</button>` : (o.saleNo ? `<span class="st">${o.saleNo}</span>` : '')}</div>`
   }).join('') : '<div class="card"><p class="st">No requests yet.</p></div>'}`
 }
 function viewFieldManagers() {
@@ -566,7 +590,7 @@ async function loadFieldManagers() {
   }
 }
 /* field (order taker) app: open this page with #field */
-let fcart = [], fc = { n: '', p: '', a: '' }, fqs = '', CAT = null, FIELD_USER = null, FIELD_ORDERS = [];
+let fcart = [], fc = { n: '', p: '', a: '' }, CAT = null, FIELD_USER = null, FIELD_ORDERS = [];
 function renderFieldLogin(error = '') {
   $('#nav').innerHTML = '';
   $('#app').innerHTML = `<div class="card" style="width:100%;max-width:400px;margin:40px auto"><h1 style="font-size:22px">Field Manager Sign In</h1><p class="sub">Sign in with the ID and password provided by the admin.</p><label for="fli">Manager ID</label><input id="fli" autocomplete="username"><label for="flp" style="margin-top:10px">Password</label><input id="flp" type="password" autocomplete="current-password"><p class="st neg" id="fl-error" style="min-height:22px">${esc(error)}</p><button class="btn" style="width:100%" data-act="field-login">Sign in</button></div>`;
@@ -593,12 +617,12 @@ async function doFieldLogin() {
 }
 function renderField() {
   if (!FIELD_USER) return renderFieldLogin();
-  const items = CAT ? srch(CAT.items, fqs) : [], tot = fcart.reduce((a, c) => a + Math.round(c.qty * c.price), 0), fn = p => lang === 'bn' && p.bn ? p.bn : p.name, my = FIELD_ORDERS;
-  $('#app').innerHTML = `<div class="rt" style="justify-content:space-between"><div><h1>Order request</h1><p class="sub">Signed in as ${esc(FIELD_USER.display_name || FIELD_USER.order_taker_id)} (${esc(FIELD_USER.order_taker_id)})</p></div><button class="btn g" data-act="field-logout">Sign out</button></div><p class="sub">Choose items for the retailer and send the request to the dealership.</p>` + (!CAT ? `<div class="card"><p class="st">The stock list is not available yet. Refresh to try again.</p></div>` : `<div class="grid"><div class="card"><input id="fq" placeholder="Search items…" value="${esc(fqs)}"><div style="margin-top:12px">${items.map(p => `<button class="pick" data-fadd="${p.id}"><span>${esc(fn(p))}<small>${TK(p.price)} per ${p.unit}</small></span><span class="tag ${p.stock > 0 ? 'ok' : 'bd'}">${p.stock} ${p.unit} left</span></button>`).join('')}</div></div>
-  <div class="card"><h2>Retailer</h2><div class="f"><div><label>Shop / retailer name</label><input id="fn" value="${esc(fc.n)}"></div><div><label>Phone number</label><input id="fp" type="tel" inputmode="numeric" pattern="[0-9]{11}" minlength="11" maxlength="11" value="${esc(fc.p)}" placeholder="01XXXXXXXXX" title="Enter exactly 11 digits"></div><div style="grid-column:1/-1"><label>Address (optional)</label><input id="fa" value="${esc(fc.a)}"></div></div>
-  <h2 style="margin:20px 0 10px">Request</h2>${fcart.length ? `<table>${fcart.map((c, i) => `<tr><td>${esc(c.name)}</td><td><input class="q" type="number" min="0" step="${step(c.unit)}" value="${c.qty}" data-fqty="${i}"></td><td class="n">${TK(Math.round(c.qty * c.price))}</td><td><button class="btn g" data-frm="${i}" aria-label="Remove">✕</button></td></tr>`).join('')}</table>` : '<p class="st">Pick items on the left.</p>'}<div class="tot"><span>Total</span><span>${TK(tot)}</span></div><button class="btn" style="width:100%" data-act="fsend" ${fcart.length ? '' : 'disabled'}>Send request</button></div></div>`) +
-    `<div class="card wrap"><div class="rt"><h2 style="margin:0">My order history</h2><button class="btn g" data-act="field-history-refresh">Refresh history</button></div>${my.length ? `<table><tr><th>Request</th><th>Date</th><th>Retailer</th><th>Items</th><th class="n">Total</th><th>Status</th></tr>${my.map(o => `<tr><td>${esc(o.no)}</td><td>${new Date(o.ts).toLocaleString()}</td><td>${esc(o.cust.n)}</td><td>${esc(o.items.map(item => `${item.qty} ${item.unit} ${item.name}`).join(', '))}</td><td class="n">${TK(o.items.reduce((a, i) => a + Math.round(i.qty * i.price), 0))}</td><td><span class="tag ${o.status === 'pending' ? 'wr' : o.status === 'confirmed' ? 'ok' : 'bd'}">${{ pending: 'Pending', confirmed: 'Confirmed', rejected: 'Rejected' }[o.status]}</span>${o.saleNo ? `<div class="st">${esc(o.saleNo)}</div>` : ''}</td></tr>`).join('')}</table>` : '<p class="st">No requests sent yet.</p>'}</div>`;
-  if (fqs) { const i = $('#fq'); if (i) { i.focus(); i.setSelectionRange(fqs.length, fqs.length) } } applyLang($('#app'))
+  const items = CAT ? CAT.items : [], subtotal = fcart.reduce((a, c) => a + Math.round(c.qty * c.price), 0), discount = Math.min(fieldDiscount, subtotal), tot = subtotal - discount, fn = p => lang === 'bn' && p.bn ? p.bn : p.name, my = FIELD_ORDERS;
+  $('#app').innerHTML = `<div class="rt" style="justify-content:space-between"><div><h1>Order request</h1><p class="sub">Signed in as ${esc(FIELD_USER.display_name || FIELD_USER.order_taker_id)} (${esc(FIELD_USER.order_taker_id)})</p></div><button class="btn g" data-act="field-logout">Sign out</button></div><p class="sub">Choose items for the retailer and send the request to the dealership.</p>` + (!CAT ? `<div class="card"><p class="st">The stock list is not available yet. Refresh to try again.</p></div>` : `<div class="grid field-layout"><div class="card field-products"><h2>Add product</h2><label for="field-product">Product</label><select id="field-product">${items.map(p => `<option value="${esc(p.id)}">${esc(fn(p))} · ${TK(p.price)} / ${p.unit} · ${p.stock} in stock</option>`).join('')}</select><button class="btn" type="button" style="width:100%;margin-top:10px" data-act="field-add-product" ${items.length ? '' : 'disabled'}>Add to request</button><p class="st">Select a product and tap Add to request.</p></div>
+  <div class="card field-request"><h2>Retailer</h2><div class="f"><div><label>Shop / retailer name</label><input id="fn" value="${esc(fc.n)}"></div><div><label>Phone number</label><input id="fp" type="tel" inputmode="numeric" pattern="[0-9]{11}" minlength="11" maxlength="11" value="${esc(fc.p)}" placeholder="01XXXXXXXXX" title="Enter exactly 11 digits"></div><div style="grid-column:1/-1"><label>Address (optional)</label><input id="fa" value="${esc(fc.a)}"></div></div>
+  <h2 style="margin:20px 0 10px">Request</h2>${fcart.length ? `<table>${fcart.map((c, i) => `<tr><td>${esc(c.name)}</td><td><input class="q" type="number" min="0" step="${step(c.unit)}" value="${c.qty}" data-fqty="${i}"></td><td class="n">${TK(Math.round(c.qty * c.price))}</td><td><button class="btn g" data-frm="${i}" aria-label="Remove">✕</button></td></tr>`).join('')}</table>` : '<p class="st">Add products to start the request.</p>'}<div class="rt" style="justify-content:space-between;margin:10px 0"><span>Subtotal</span><span id="fsubtotal">${TK(subtotal)}</span></div><div class="f"><div><label for="fdisc">Discount (৳)</label><input id="fdisc" type="number" min="0" step="0.01" value="${(fieldDiscount / 100).toFixed(2)}"></div></div><div class="rt" style="justify-content:space-between;margin:10px 0"><span>Discount</span><span id="fdiscount-value">${TK(discount)}</span></div><div class="tot"><span>Total</span><span id="ftotal">${TK(tot)}</span></div><button class="btn" style="width:100%" data-act="fsend" ${fcart.length ? '' : 'disabled'}>Send request</button></div></div>`) +
+    `<div class="card wrap"><div class="rt"><h2 style="margin:0">My order history</h2><button class="btn g" data-act="field-history-refresh">Refresh history</button></div>${my.length ? `<table><tr><th>Request</th><th>Date</th><th>Retailer</th><th>Items</th><th class="n">Total</th><th>Status</th></tr>${my.map(o => `<tr><td>${esc(o.no)}</td><td>${new Date(o.ts).toLocaleString()}</td><td>${esc(o.cust.n)}</td><td>${esc(o.items.map(item => `${item.qty} ${item.unit} ${item.name}`).join(', '))}</td><td class="n">${TK(o.total ?? o.items.reduce((a, i) => a + Math.round(i.qty * i.price), 0) - (o.disc || 0))}</td><td><span class="tag ${o.status === 'pending' ? 'wr' : o.status === 'confirmed' ? 'ok' : 'bd'}">${{ pending: 'Pending', confirmed: 'Confirmed', rejected: 'Rejected' }[o.status]}</span>${o.saleNo ? `<div class="st">${esc(o.saleNo)}</div>` : ''}</td></tr>`).join('')}</table>` : '<p class="st">No requests sent yet.</p>'}</div>`;
+  applyLang($('#app'))
 }
 
 let LOCKED = !FIELD, idle, AUTH_USER = null;
@@ -698,18 +722,13 @@ function render() {
   if (tab === 'fm' && AUTH_USER.role !== 'admin') tab = 'sell';
   $('#nav').innerHTML = Object.entries(TABS).filter(([k]) => k !== 'fm' || AUTH_USER.role === 'admin').map(([k, v]) => `<button class="${k === tab ? 'on' : ''}" data-tab="${k}">${v}${k === 'req' && pendN() ? `<b class="bdg">${pendN()}</b>` : ''}</button>`).join('');
   $('#app').innerHTML = { sell: viewSell, req: viewReq, inv: viewInv, acct: viewAcct, stock: viewStock, exp: viewExp, rep: viewRep, fm: viewFieldManagers }[tab]();
-  const fq = tab === 'sell' ? ['#q', q] : tab === 'inv' ? ['#qi', qi] : tab === 'acct' ? ['#qa', qa] : null; if (fq && fq[1]) { const i = $(fq[0]); i.focus(); i.setSelectionRange(fq[1].length, fq[1].length) } applyLang($('#app')); applyLang($('#nav'))
+  const fq = tab === 'inv' ? ['#qi', qi] : tab === 'acct' ? ['#qa', qa] : null; if (fq && fq[1]) { const i = $(fq[0]); i.focus(); i.setSelectionRange(fq[1].length, fq[1].length) } applyLang($('#app')); applyLang($('#nav'))
 }
 
 document.addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   if (b.dataset.tab) { tab = b.dataset.tab; render(); if (tab === 'fm') loadFieldManagers(); return }
   if (b.dataset.mode) { mode = b.dataset.mode; return render() }
-  if (b.dataset.add) {
-    const p = prod(b.dataset.add), c = cart.find(x => x.pid === p.id);
-    if ((c ? c.qty : 0) + 1 > stock(p.id)) return toast('Only ' + stock(p.id) + ' ' + p.unit + ' of ' + p.name + ' in stock');
-    c ? c.qty = r3(c.qty + 1) : cart.push({ pid: p.id, name: p.name, unit: p.unit, qty: 1, price: p.sell }); return render()
-  }
   if (b.dataset.rm) { cart.splice(+b.dataset.rm, 1); return render() }
   if (b.dataset.acct) { acct = b.dataset.acct; return render() }
   if (b.dataset.party) return showParty(b.dataset.pk, b.dataset.party);
@@ -721,9 +740,38 @@ document.addEventListener('click', e => {
   if (b.dataset.ah) { ah = b.dataset.ah; return render() }
   if (b.dataset.otm) { otm = b.dataset.otm; return render() }
   if (b.dataset.xmode) { xmode = b.dataset.xmode; return render() }
-  if (b.dataset.fadd) { const p = CAT.items.find(x => x.id === b.dataset.fadd), c = fcart.find(x => x.pid === p.id); if (p.stock < (c ? c.qty : 0) + 1) return toast('Not enough stock'); c ? c.qty = r3(c.qty + 1) : fcart.push({ pid: p.id, name: p.name, unit: p.unit, qty: 1, price: p.price }); return renderField() }
   if (b.dataset.frm) { fcart.splice(+b.dataset.frm, 1); return renderField() }
   const a = b.dataset.act; if (!a) return;
+  if (a === 'add-sale-product') {
+    const p = prod($('#sell-product').value);
+    if (!p) return resultToast('Select a product to add', false);
+    const c = cart.find(x => x.pid === p.id);
+    if ((c ? c.qty : 0) + 1 > stock(p.id)) return toast('Only ' + stock(p.id) + ' ' + p.unit + ' of ' + p.name + ' in stock');
+    c ? c.qty = r3(c.qty + 1) : cart.push({ pid: p.id, name: p.name, unit: p.unit, qty: 1, price: p.sell });
+    return render();
+  }
+  if (a === 'field-add-product') {
+    const p = CAT && CAT.items.find(x => x.id === $('#field-product').value);
+    if (!p) return resultToast('Select a product to add', false);
+    const c = fcart.find(x => x.pid === p.id);
+    if (p.stock < (c ? c.qty : 0) + 1) return toast('Not enough stock');
+    c ? c.qty = r3(c.qty + 1) : fcart.push({ pid: p.id, name: p.name, unit: p.unit, qty: 1, price: p.price });
+    return renderField();
+  }
+  if (a === 'editprod') {
+    const p = prod(b.dataset.id);
+    if (p) showProductEdit(p);
+    return;
+  }
+  if (a === 'saveprod') {
+    const p = prod(b.dataset.id), name = $('#edit-prod-name').value.trim(), costInput = $('#edit-prod-cost').value, cost = P(costInput);
+    if (!name) return resultToast('Enter a product name', false);
+    if (!costInput.trim() || !Number.isFinite(cost) || cost < 0) return resultToast('Enter a valid product cost', false);
+    api('/api/products', { method: 'POST', body: JSON.stringify({ id: p.id, name, bangla_name: p.bn || '', unit: p.unit, sell_price: p.sell, cost_price: cost, reorder_level: p.reorder || 0 }) })
+      .then(async () => { $('#modal').innerHTML = ''; await refreshState(); render(); resultToast('Product updated', true) })
+      .catch(error => resultToast(error.message, false));
+    return;
+  }
   if (a === 'refresh') return window.shopLedgerDesktop.refresh();
   if (a === 'return-sale') {
     const sale = S.sales.find(x => x.id === b.dataset.id);
@@ -767,7 +815,7 @@ document.addEventListener('click', e => {
   if (a === 'field-login') return doFieldLogin();
   if (a === 'field-logout') {
     (async () => {
-      try { await api('/api/field/logout', { method: 'POST' }); FIELD_USER = null; CAT = null; FIELD_ORDERS = []; fcart = []; renderFieldLogin() }
+      try { await api('/api/field/logout', { method: 'POST' }); FIELD_USER = null; CAT = null; FIELD_ORDERS = []; fcart = []; fieldDiscount = 0; renderFieldLogin() }
       catch (error) { toast(error.message) }
     })();
     return;
@@ -834,9 +882,9 @@ document.addEventListener('click', e => {
   if (a === 'reqok') {
     const o = S.orders.find(x => x.id === b.dataset.id), L = reqLines(o);
     if (L.some(l => !l.ok)) return resultToast('Some items are short in stock. Receive stock first.', false);
-    const tot = L.reduce((x, l) => x + l.line, 0);
+    const subtotal = L.reduce((x, l) => x + l.line, 0), discount = Math.min(o.disc || 0, subtotal), tot = subtotal - discount;
     const creditUsed = Math.min(customerCredit(o.cust.n, o.cust.p), tot);
-    holdConfirm('Confirm sell request', sumT([['Retailer', esc(o.cust.n)], ['Items', L.length], ['Total', TK(tot)], ['Customer credit applied', TK(creditUsed)], ['Balance after credit', TK(tot-creditUsed)]]) + '<label>Received now (৳)</label><input id="orcv" type="number" min="0" max="' + ((tot-creditUsed)/100) + '" placeholder="Blank = 0">', 'Hold to confirm', async () => {
+    holdConfirm('Confirm sell request', sumT([['Retailer', esc(o.cust.n)], ['Items', L.length], ['Subtotal', TK(subtotal)], ['Discount', TK(discount)], ['Total', TK(tot)], ['Customer credit applied', TK(creditUsed)], ['Balance after credit', TK(tot-creditUsed)]]) + '<label>Received now (৳)</label><input id="orcv" type="number" min="0" max="' + ((tot-creditUsed)/100) + '" placeholder="Blank = 0">', 'Hold to confirm', async () => {
       try {
         await api('/api/orders/' + encodeURIComponent(o.id) + '/confirm', { method: 'POST', body: JSON.stringify({ paid: Math.min(P($('#orcv').value), tot-creditUsed), payment_method: 'Cash' }) });
         await refreshState(); render(); resultToast('Sell request confirmed', true);
@@ -846,10 +894,11 @@ document.addEventListener('click', e => {
   if (a === 'fsend') {
     if (!fc.n.trim() || !fc.p.trim()) return resultToast('Enter the retailer name and phone', false);
     if (!validPhone(fc.p.trim())) return resultToast('Phone number must be exactly 11 digits', false);
-    holdConfirm('Confirm sending request', sumT([['Retailer', esc(fc.n)], ['Items', fcart.length], ['Total', TK(fcart.reduce((x, c) => x + Math.round(c.qty * c.price), 0))]]), 'Hold to send', async () => {
+    const subtotal = fcart.reduce((x, c) => x + Math.round(c.qty * c.price), 0), discount = Math.min(fieldDiscount, subtotal), total = subtotal - discount;
+    holdConfirm('Confirm sending request', sumT([['Retailer', esc(fc.n)], ['Items', fcart.length], ['Subtotal', TK(subtotal)], ['Discount', TK(discount)], ['Total', TK(total)]]), 'Hold to send', async () => {
       try {
-        await api('/api/field/orders', { method: 'POST', body: JSON.stringify({ customer_name: fc.n.trim(), customer_phone: fc.p.trim(), customer_address: fc.a.trim(), items: fcart.map(c => ({ product_id: c.pid, qty: c.qty, price: c.price })) }) });
-        fcart = []; fc.n = fc.p = fc.a = ''; resultToast('Request sent', true);
+        await api('/api/field/orders', { method: 'POST', body: JSON.stringify({ customer_name: fc.n.trim(), customer_phone: fc.p.trim(), customer_address: fc.a.trim(), discount, items: fcart.map(c => ({ product_id: c.pid, qty: c.qty, price: c.price })) }) });
+        fcart = []; fieldDiscount = 0; fc.n = fc.p = fc.a = ''; resultToast('Request sent', true);
         try { FIELD_ORDERS = await api('/api/field/orders'); renderField() }
         catch (error) { resultToast('Request sent, but history could not be refreshed: ' + error.message, false) }
       } catch (e) { resultToast(e.message, false) }
@@ -894,9 +943,8 @@ document.addEventListener('click', e => {
   }
 });
 document.addEventListener('input', e => {
-  if (e.target.id === 'q') { q = e.target.value; render() }
   if (e.target.id === 'qa') { qa = e.target.value; render() }
-  if (e.target.id === 'fq') { fqs = e.target.value; renderField() }
+  if (e.target.id === 'fdisc') { fieldDiscount = Math.max(0, P(e.target.value) || 0); sumFieldUp() }
   if (e.target.id === 'fn') fc.n = e.target.value; if (e.target.id === 'fp') fc.p = e.target.value; if (e.target.id === 'fa') fc.a = e.target.value;
   if (e.target.id === 'qi') { qi = e.target.value; render() }
   if (e.target.id === 'cp') cu.p = e.target.value; if (e.target.id === 'cn') cu.n = e.target.value; if (e.target.id === 'ca') cu.a = e.target.value;
