@@ -8,7 +8,7 @@ const ymd = t => { const d = new Date(t); return d.getFullYear() + '-' + pad(d.g
 const FIELD = location.hash === '#field', KEY = 'shop-ledger-v6', UNITS = ['kg', 'litre', 'piece', 'dozen', 'pack'], DEC = ['kg', 'litre'];
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const step = u => DEC.includes(u) ? '0.01' : '1';
-let S, cart = [], tab = 'sell', qi = '', acct = 'rec', ah = 'out', dk = 'sale', xmode = 'day', qa = '', lang = 'en', otm = 'rev', cu = { p: '', n: '', a: '' }, DB = null, DL = null, mode = 'day', now = ymd(Date.now()), rp = { day: now, month: now.slice(0, 7), year: now.slice(0, 4) }, backupFile = null, reqDate = '', salesDate = '', desktopExitPending = false, sellSearch = '', fieldSearch = '', sellShowAll = false, fieldShowAll = false;
+let S, cart = [], tab = 'sell', qi = '', acct = 'rec', ah = 'out', dk = 'sale', xmode = 'day', qa = '', lang = 'en', otm = 'rev', cu = { p: '', n: '', a: '' }, DB = null, DL = null, mode = 'day', now = ymd(Date.now()), rp = { day: now, month: now.slice(0, 7), year: now.slice(0, 4) }, backupFile = null, reqDate = '', salesDate = '', desktopExitPending = false, sellSearch = '', fieldSearch = '', sellShowAll = false, fieldShowAll = false, stockQuery = '';
 let fieldManagers = [], managerHistoryFor = '', managerHistory = null, managerLoading = false, managerError = '', returnSubmitting = false, fieldDiscount = 0;
 
 function mv(pid, qty, type, ref, ts) { S.moves.push({ id: uid(), pid, qty, type, ref, ts: ts || Date.now() }) }
@@ -68,6 +68,19 @@ function productPicker(items, query, field, name, showAll) {
   const listId = field ? 'field' : 'sell';
   return `<div class="product-picker"><label for="${inputId}">Search products</label><input id="${inputId}" type="search" autocomplete="off" aria-controls="${resultsId}" placeholder="Type product name…" value="${esc(query)}"><button class="btn g product-picker-toggle" type="button" data-act="toggle-products" data-product-list="${listId}">${showAll ? 'Hide products' : 'Show all products'}</button><div class="product-menu" id="${resultsId}" role="list">${productResults(items, query, field, name, showAll)}</div></div>`;
 }
+function productNameMatches(p, query) {
+  const term = query.trim().toLowerCase();
+  return [p.name, p.bn || ''].some(value => value.toLowerCase().includes(term) || fz(value, term) < Infinity);
+}
+function productNameSuggestions(query) {
+  const term = query.trim().toLowerCase();
+  if (!term) return '';
+  const matches = live().filter(p => productNameMatches(p, term))
+    .sort((a, b) => Number(!pn(a).toLowerCase().startsWith(term)) - Number(!pn(b).toLowerCase().startsWith(term)))
+    .slice(0, 5);
+  if (!matches.length) return '';
+  return `<small>Similar products</small>${matches.map(p => `<button type="button" role="option" data-act="use-product-name" data-name="${esc(p.name)}">${esc(pn(p))}</button>`).join('')}`;
+}
 
 function viewSell() {
   const sub = cart.reduce((a, c) => a + Math.round(c.qty * c.price), 0);
@@ -78,17 +91,20 @@ function viewSell() {
 }
 
 function viewStock() {
-  const val = live().reduce((a, p) => a + Math.round(stock(p.id) * p.cost), 0), low = live().filter(p => stock(p.id) <= p.reorder).length;
+  const products = live(), val = products.reduce((a, p) => a + Math.round(stock(p.id) * p.cost), 0), low = products.filter(p => stock(p.id) <= p.reorder).length;
+  const shownProducts = stockQuery ? products.filter(p => productNameMatches(p, stockQuery)) : products;
   const hist = S.moves.slice(-10).reverse();
   return `<h1>Stock</h1><p class="sub">Receive deliveries, add products, and see what is on the shelf. All prices and costs are per single unit.</p>
   <div class="kp"><div><small>Products</small><b>${live().length}</b></div><div><small>Stock value (at cost)</small><b>${TK(val)}</b></div><div><small>Items to reorder</small><b class="${low ? 'neg' : 'pos'}">${low}</b></div></div>
   <div class="grid"><div class="card"><h2>Receive stock</h2><div class="f"><div><label>Product</label><select id="bp">${live().map(p => `<option value="${p.id}">${esc(pn(p))} (${p.unit})</option>`).join('')}</select></div>
   <div><label>Quantity received</label><input id="bq" type="number" min="0" step="0.01"></div><div><label>Cost per unit (৳)</label><input id="bc" type="number" min="0" step="0.01"></div><div><label>Supplier</label><input id="bs" list="sl"></div><div><label>Paid now (৳)</label><div style="display:flex;gap:6px"><input id="bd" type="number" min="0" step="0.01" placeholder="Blank = 0"><button class="btn g" type="button" data-act="fullbd">Full</button></div></div></div><datalist id="sl">${[...new Set(S.buys.map(b => b.supplier))].map(x => `<option value="${esc(x)}">`).join('')}</datalist>
   <p class="st" id="bh">Total = quantity × cost per unit. Anything not paid now is added to what you owe the supplier. A blank amount counts as 0.</p><button class="btn" data-act="buy">Add to stock</button></div>
-  <div class="card"><h2>Add a new product</h2><div class="f"><div><label>Name</label><input id="pn"></div><div><label>Bangla name (optional)</label><input id="pb"></div><div><label>Unit</label><select id="pu">${unitOpts('kg')}</select></div><div><label>Sell price per unit (৳)</label><input id="ps" type="number" min="0" step="0.01"></div><div><label>Cost per unit (৳)</label><input id="pc" type="number" min="0" step="0.01"></div><div><label>Reorder level</label><input id="pr" type="number" min="0" value="5"></div><div><label>Opening quantity</label><input id="po" type="number" min="0" value="0" step="0.01"></div></div>
+  <div class="card"><h2>Add a new product</h2><div class="f"><div><label for="pn">Name</label><input id="pn" autocomplete="off" aria-controls="product-name-suggestions"></div><div><label>Bangla name (optional)</label><input id="pb"></div><div><label>Unit</label><select id="pu">${unitOpts('kg')}</select></div><div><label>Sell price per unit (৳)</label><input id="ps" type="number" min="0" step="0.01"></div><div><label>Cost per unit (৳)</label><input id="pc" type="number" min="0" step="0.01"></div><div><label>Reorder level</label><input id="pr" type="number" min="0" value="5"></div><div><label>Opening quantity</label><input id="po" type="number" min="0" value="0" step="0.01"></div></div>
+  <div id="product-name-suggestions" class="product-name-suggestions" role="listbox" aria-live="polite"></div>
   <p></p><button class="btn" data-act="addprod">Add product</button></div></div>
-  <div class="card wrap"><h2>Products</h2><table><tr><th>Item</th><th>Unit</th><th class="n">Cost / unit</th><th class="n">Sell / unit</th><th class="n">Profit / unit</th><th class="n">In stock</th><th class="n">Stock value</th><th>Status</th><th>Actions</th></tr>
-  ${live().map(p => { const s = stock(p.id), m = p.sell - p.cost; return `<tr><td>${esc(pn(p))}</td><td>${p.unit}</td><td class="n">${TK(p.cost)}</td><td class="n"><input class="q" type="number" step="0.01" value="${p.sell / 100}" data-price="${p.id}"></td><td class="n ${m >= 0 ? 'pos' : 'neg'}">${TK(m)}</td><td class="n">${s}</td><td class="n">${TK(Math.round(s * p.cost))}</td><td>${s <= p.reorder ? '<span class="tag wr">Reorder</span>' : '<span class="tag ok">OK</span>'}</td><td><button class="btn g" data-act="editprod" data-id="${esc(p.id)}">Edit</button> <button class="btn g" data-act="rmprod" data-id="${esc(p.id)}">Remove</button></td></tr>` }).join('')}</table></div>
+  <div class="card wrap"><h2>Products</h2><div class="stock-search"><label for="stock-search">Search stock</label><input id="stock-search" type="search" value="${esc(stockQuery)}" placeholder="Type an item name"><button class="btn" type="button" data-act="search-stock">Search</button>${stockQuery ? '<button class="btn g" type="button" data-act="clear-stock-search">Clear</button>' : ''}</div>
+  <table><tr><th>Item</th><th>Unit</th><th class="n">Cost / unit</th><th class="n">Sell / unit</th><th class="n">Profit / unit</th><th class="n">In stock</th><th class="n">Stock value</th><th>Status</th><th>Actions</th></tr>
+  ${shownProducts.length ? shownProducts.map(p => { const s = stock(p.id), m = p.sell - p.cost; return `<tr><td>${esc(pn(p))}</td><td>${p.unit}</td><td class="n">${TK(p.cost)}</td><td class="n">${TK(p.sell)}</td><td class="n ${m >= 0 ? 'pos' : 'neg'}">${TK(m)}</td><td class="n">${s}</td><td class="n">${TK(Math.round(s * p.cost))}</td><td>${s <= p.reorder ? '<span class="tag wr">Reorder</span>' : '<span class="tag ok">OK</span>'}</td><td><button class="btn g" data-act="editprod" data-id="${esc(p.id)}">Edit</button> <button class="btn g" data-act="rmprod" data-id="${esc(p.id)}">Remove</button></td></tr>` }).join('') : `<tr><td colspan="9" class="st">${tt('No stock items match', 'স্টকে এই পণ্যের মিল নেই')} “${esc(stockQuery)}”.</td></tr>`}</table></div>
   <div class="card wrap"><h2>Recent stock movements</h2><table><tr><th>Date</th><th>Item</th><th>Type</th><th class="n">Quantity</th><th>Note</th></tr>${hist.map(m => `<tr><td>${new Date(m.ts).toLocaleDateString()}</td><td>${esc(prod(m.pid)?.name || '')}</td><td>${m.type}</td><td class="n ${m.qty < 0 ? 'neg' : 'pos'}">${m.qty > 0 ? '+' : ''}${m.qty}</td><td>${esc(m.ref || '')}</td></tr>`).join('')}</table></div>${S.products.some(p => p.gone) ? `<div class="card"><h2>Removed products</h2>${S.products.filter(p => p.gone).map(p => `<div class="rt" style="margin:0 0 8px"><span>${esc(p.name)}</span><button class="btn g" data-act="restore" data-id="${p.id}">Restore</button></div>`).join('')}</div>` : ''}`
 }
 
@@ -226,7 +242,7 @@ function showReturnForm(s) {
   applyLang($('#modal'));
 }
 function showProductEdit(p) {
-  $('#modal').innerHTML = `<div class="ov"><div class="md" style="max-width:420px"><h2>Edit product</h2><label for="edit-prod-name">Name</label><input id="edit-prod-name" value="${esc(p.name)}"><label for="edit-prod-cost" style="margin-top:12px">Cost per unit (৳)</label><input id="edit-prod-cost" type="number" min="0" step="0.01" value="${(p.cost / 100).toFixed(2)}"><p style="margin-bottom:0"><button class="btn" data-act="saveprod" data-id="${esc(p.id)}">Save changes</button> <button class="btn g" data-act="close">Cancel</button></p></div></div>`;
+  $('#modal').innerHTML = `<div class="ov"><div class="md" style="max-width:420px"><h2>Edit product</h2><label for="edit-prod-name">Name</label><input id="edit-prod-name" value="${esc(p.name)}"><label for="edit-prod-sell" style="margin-top:12px">Selling price per unit (৳)</label><input id="edit-prod-sell" type="number" min="0" step="0.01" value="${(p.sell / 100).toFixed(2)}"><label for="edit-prod-cost" style="margin-top:12px">Cost per unit (৳)</label><input id="edit-prod-cost" type="number" min="0" step="0.01" value="${(p.cost / 100).toFixed(2)}"><p style="margin-bottom:0"><button class="btn" data-act="saveprod" data-id="${esc(p.id)}">Save changes</button> <button class="btn g" data-act="close">Cancel</button></p></div></div>`;
   applyLang($('#modal'));
 }
 const cloud = (c, o) => { if (DB) try { DB.doc(c + '/' + o.id).set(JSON.parse(JSON.stringify(o))).catch(() => { }) } catch (e) { } };
@@ -371,12 +387,19 @@ Select a product and tap Add to request.|পণ্য নির্বাচন �
 Your bill is empty. Add a product below.|আপনার বিল খালি। নিচে পণ্য যোগ করুন।
 Add products to start the request.|অনুরোধ শুরু করতে পণ্য যোগ করুন।
 Edit product|পণ্য সম্পাদনা
+Selling price per unit (৳)|প্রতি ইউনিট বিক্রয়মূল্য (৳)
 Edit|সম্পাদনা
 Actions|কার্যক্রম
 Save changes|পরিবর্তন সংরক্ষণ
 Product updated|পণ্য আপডেট হয়েছে
 Enter a product name|পণ্যের নাম লিখুন
+Enter a valid selling price|বিক্রয়মূল্য সঠিকভাবে লিখুন
 Enter a valid product cost|পণ্যের সঠিক খরচ লিখুন
+Search stock|স্টক খুঁজুন
+Type an item name|পণ্যের নাম লিখুন
+Search|খুঁজুন
+Clear|মুছুন
+Similar products|একই রকম পণ্য
 Item|পণ্য
 Cost / unit|খরচ / ইউনিট
 Sell / unit|বিক্রয় / ইউনিট
@@ -804,11 +827,26 @@ document.addEventListener('click', e => {
     if (p) showProductEdit(p);
     return;
   }
+  if (a === 'use-product-name') {
+    $('#pn').value = b.dataset.name;
+    $('#product-name-suggestions').innerHTML = '';
+    $('#pn').focus();
+    return;
+  }
+  if (a === 'search-stock') {
+    stockQuery = $('#stock-search').value.trim();
+    return render();
+  }
+  if (a === 'clear-stock-search') {
+    stockQuery = '';
+    return render();
+  }
   if (a === 'saveprod') {
-    const p = prod(b.dataset.id), name = $('#edit-prod-name').value.trim(), costInput = $('#edit-prod-cost').value, cost = P(costInput);
+    const p = prod(b.dataset.id), name = $('#edit-prod-name').value.trim(), sellInput = $('#edit-prod-sell').value, sell = P(sellInput), costInput = $('#edit-prod-cost').value, cost = P(costInput);
     if (!name) return resultToast('Enter a product name', false);
+    if (!sellInput.trim() || !Number.isFinite(sell) || sell < 0) return resultToast('Enter a valid selling price', false);
     if (!costInput.trim() || !Number.isFinite(cost) || cost < 0) return resultToast('Enter a valid product cost', false);
-    api('/api/products', { method: 'POST', body: JSON.stringify({ id: p.id, name, bangla_name: p.bn || '', unit: p.unit, sell_price: p.sell, cost_price: cost, reorder_level: p.reorder || 0 }) })
+    api('/api/products', { method: 'POST', body: JSON.stringify({ id: p.id, name, bangla_name: p.bn || '', unit: p.unit, sell_price: sell, cost_price: cost, reorder_level: p.reorder || 0 }) })
       .then(async () => { $('#modal').innerHTML = ''; await refreshState(); render(); resultToast('Product updated', true) })
       .catch(error => resultToast(error.message, false));
     return;
@@ -984,6 +1022,7 @@ document.addEventListener('click', e => {
   }
 });
 document.addEventListener('input', e => {
+  if (e.target.id === 'pn') { $('#product-name-suggestions').innerHTML = productNameSuggestions(e.target.value); applyLang($('#product-name-suggestions')) }
   if (e.target.id === 'sell-product-search') {
     sellSearch = e.target.value;
     $('#sell-product-results').innerHTML = productResults(live(), sellSearch, false, pn, sellShowAll);
@@ -1015,7 +1054,6 @@ document.addEventListener('change', e => {
   }
   if (t.id === 'cp') { const m = [...S.sales].reverse().find(x => x.cust && x.cust.p === t.value.trim()); if (m && !cu.n) { cu.n = m.cust.n; cu.a = m.cust.a || ''; render(); sumUp() } }
   if (t.dataset.qty !== undefined) { const c = cart[+t.dataset.qty], v = Math.max(0, parseFloat(t.value) || 0), s = stock(c.pid); if (v > s) toast('Only ' + s + ' ' + c.unit + ' in stock'); c.qty = Math.min(v, s) || 1; render() }
-  if (t.dataset.price) { const p = prod(t.dataset.price); api('/api/products', { method: 'POST', body: JSON.stringify({ id: p.id, name: p.name, bangla_name: p.bn || '', unit: p.unit, sell_price: P(t.value), cost_price: p.cost, reorder_level: p.reorder || 0 }) }).then(async () => { await refreshState(); render(); resultToast('Price updated', true) }).catch(e => resultToast(e.message, false)) }
   if (t.dataset.fqty !== undefined) { const c = fcart[+t.dataset.fqty], p = CAT.items.find(x => x.id === c.pid), v = Math.max(0, parseFloat(t.value) || 0); if (v > p.stock) toast('Only ' + p.stock + ' ' + c.unit + ' available'); c.qty = Math.min(v, p.stock) || 1; renderField() }
   if (t.id === 'request-date') { reqDate = t.value; render() }
   if (t.id === 'sales-date') { salesDate = t.value; render() }
